@@ -7,6 +7,7 @@ const vm = require('vm');
 
 const CODE = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
+const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 
 let passed = 0, failed = 0;
@@ -32,6 +33,7 @@ function fresh() {
   const triggers = [];
   const calls = [];   // every UrlFetchApp.fetch call {url, opts}
   const replies = []; // payloads sent to LINE reply endpoint
+  const pushes = [];  // payloads sent to LINE push endpoint
   const logs = [];
   const sleeps = [];  // Utilities.sleep calls (ms)
   const state = {
@@ -97,6 +99,10 @@ function fresh() {
           replies.push(JSON.parse(opts.payload));
           return resp(state.replyCode, '{}');
         }
+        if (url === LINE_PUSH_URL) {
+          pushes.push(JSON.parse(opts.payload));
+          return resp(state.pushCode || 200, '{}');
+        }
         if (url.indexOf('/message/') !== -1 && url.endsWith('/content')) {
           if (!state.imageOk) return resp(404, 'not found');
           return resp(200, '', Buffer.from('fake-jpeg-bytes'));
@@ -141,6 +147,9 @@ function fresh() {
               create: () => { const tr = { getHandlerFunction: () => fn, day: d, hour: h }; triggers.push(tr); return tr; },
             }),
           }),
+          everyMinutes: (m) => ({
+            create: () => { const tr = { getHandlerFunction: () => fn, minutes: m }; triggers.push(tr); return tr; },
+          }),
         }),
       }),
     },
@@ -152,7 +161,7 @@ function fresh() {
   };
   vm.createContext(sandbox);
   vm.runInContext(CODE, sandbox);
-  return { sb: sandbox, props, cache, triggers, calls, replies, logs, sleeps, state, geminiOk, resp };
+  return { sb: sandbox, props, cache, triggers, calls, replies, pushes, logs, sleeps, state, geminiOk, resp };
 }
 
 function setProps(env, obj) {
@@ -331,11 +340,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.3', () => {
+t('14. doPost logs Bot version 1.2.4', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.3') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.4') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -879,13 +888,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.3') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.4') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.3') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.4') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -926,7 +935,8 @@ t('69. doPost does NOT touch triggers; opening the panel creates it', () => {
   eq(e.triggers.length, 0, 'no trigger from a message');
   eq(e.replies.length, 1, 'bot still replied');
   e.sb.panelFlex(e.sb.settings());
-  eq(e.triggers.length, 1, 'trigger created when panel opens');
+  eq(e.triggers.filter(tr => tr.getHandlerFunction() === 'monthlyModelCheck').length, 1, 'monthly trigger created when panel opens');
+  eq(e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck').length, 1, 'watchdog trigger created when panel opens');
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'panel shows scheduled');
   const e2 = fresh();
@@ -1615,6 +1625,95 @@ t('117. dark theme covers group, member and copy cards', () => {
   const c = JSON.stringify(e.sb.copyFlex('更改數字', '說明', '200', '複製', true));
   assert(c.indexOf('backgroundColor":"#262626') !== -1, 'copy card dark');
   assert(c.indexOf('"color":"#bbbbbb"') !== -1, 'copy value light gray');
+});
+
+t('118. watchdog: Lite answers, no push, fails reset, Healthchecks pinged', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 0, 'no push on success');
+  eq(e.props.get('WATCHDOG_FAILS'), '0', 'fails reset');
+  assert(e.calls.some(c => c.url.indexOf('hc-ping.com') !== -1), 'healthchecks pinged');
+  assert(e.calls.some(c => c.url.indexOf('gemini-3.5-flash-lite') !== -1), 'Lite tested');
+  assert(!e.calls.some(c => c.url.indexOf('gemini-3.8-flash') !== -1), 'primary NOT tested when Lite works');
+});
+
+t('119. watchdog: Lite fails, primary answers, no push, primary was tested', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.state.gemini = (url) => url.indexOf('gemini-3.5-flash-lite') !== -1 ? e.resp(500, 'err') : e.resp(200, e.geminiOk());
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 0, 'no push, bot can still answer');
+  eq(e.props.get('WATCHDOG_FAILS'), '0', 'fails reset');
+  assert(e.calls.some(c => c.url.indexOf('gemini-3.8-flash') !== -1), 'primary tested after Lite failed');
+});
+
+t('120. watchdog: both models fail once, no push yet, fails is 1', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.state.gemini = () => e.resp(500, 'err');
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 0, 'no push on first failure');
+  eq(e.props.get('WATCHDOG_FAILS'), '1', 'fails is 1');
+});
+
+t('121. watchdog: both models fail twice, push sent to owner, fails reset', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 'test-token');
+  e.state.gemini = () => e.resp(500, 'err');
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 0, 'no push on first failure');
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 1, 'one push on second failure');
+  eq(e.pushes[0].to, 'Uowner', 'push goes to owner');
+  assert(e.pushes[0].messages[0].text.indexOf('連不上 Gemini') !== -1, 'alert text: ' + e.pushes[0].messages[0].text);
+  eq(e.props.get('WATCHDOG_FAILS'), '0', 'fails reset after alert');
+});
+
+t('122. watchdog: both fail but no owner, no push and no crash', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.state.gemini = () => e.resp(500, 'err');
+  e.sb.watchdogCheck();
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 0, 'no push without owner');
+  eq(e.props.get('WATCHDOG_FAILS'), '2', 'fails still counted');
+});
+
+t('123. watchdog: no Gemini key, no calls, no push, no crash', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 0, 'no push');
+  eq(geminiCalls(e).length, 0, 'no Gemini calls without a key');
+});
+
+t('124. setupWatchdog creates the trigger once; panel open creates it too', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.setupWatchdog();
+  eq(e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck').length, 1, 'one trigger');
+  e.sb.setupWatchdog();
+  eq(e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck').length, 1, 'still one');
+  const e2 = fresh();
+  e2.props.set('OWNER_USER_ID', 'Uowner');
+  const dump = JSON.stringify(e2.sb.panelFlex(e2.sb.settings()));
+  assert(dump.indexOf('守望者：已排程') !== -1, 'footer shows watchdog scheduled');
+  eq(e2.sb.watchdogExists(), true, 'trigger exists after panel open');
+});
+
+t('125. watchdog: no Healthchecks URL, no ping, no crash', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.watchdogCheck();
+  assert(!e.calls.some(c => c.url.indexOf('hc-ping.com') !== -1), 'no ping without URL');
+  eq(e.pushes.length, 0, 'no push');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

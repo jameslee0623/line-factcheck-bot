@@ -2,7 +2,7 @@
  * LINE 群組事實查核機器人 — Google Apps Script 版
  *
  * 用免費的 Gemini API 查核群組裡轉發的文章 / 說法，語氣溫和，先肯定再補充。
- * 成本 $0：只用 reply 回覆（回覆不計費），不主動 push。
+ * 成本 $0：平常只用 reply 回覆（回覆不計費），不主動 push。守望者出問題時才 push 通知擁有者（每月 200 則免費額度內）。
  *
  * === 設定 ===
  * 全部設定都存在「專案設定 > 指令碼屬性」，程式每次收到訊息都會重讀，
@@ -30,6 +30,8 @@
  *   GROUP_MEMBERS_<groupId>   — 自動學到的群組成員（JSON，機器人自己寫）
  *   ALLOW_<groupId>           — 該群組可以自動查核的人（JSON，面板設定；沒設就是全部人）
  *   PANEL_<ownerId>           — 設定面板的進行狀態（JSON，機器人自己寫）
+ *   HEALTHCHECKS_URL          — Healthchecks 的 ping 網址（healthchecks.io 免費申請）；沒設就不 ping
+ *   WATCHDOG_FAILS            — 守望者連續失敗次數（機器人自己寫）
  *
  * === 模型和名單每月檢查 ===
  *   每月 1 號早上 9 點跑一次 monthlyModelCheck（排程不用手動建立，
@@ -40,6 +42,18 @@
  *   同一次檢查也會更新不可靠來源名單（CRED-1 + uBlacklist 假新聞清單
  *   + Content Farm Terminator 內容農場清單，去重後壓縮存在
  *   DENY_0、DENY_1……；LISTS_UPDATED 是更新日期）。
+ *
+ * === 守望者（自己檢查自己） ===
+ *   每 15 分鐘跑一次 watchdogCheck（排程不用手動建立，打開設定面板時
+ *   機器人自己建立）。先用備用模型 Lite 試一次（每天 500 次），失敗才
+ *   試主要模型一次（每天只有 20 次，不能每 15 分鐘試）；兩個都失敗才算
+ *   一次失敗，連續失敗 2 次才 push 通知擁有者。Exa 不在檢查裡：測一次
+ *   就要花一次搜尋額度，每 15 分鐘測會把每月 $10 額度燒光；而且 Exa
+ *   壞了機器人還能回答（改用 Google 搜尋），不算停機。完全死掉（排程
+ *   停了、部署刪了）時守望者自己也跑不起來——那要靠外面的 Healthchecks：
+ *   每次檢查都 ping 它一次，斷了它就寄信通知。Healthchecks 自己不能
+ *   監控自己，但 LINE 推播那條路不經過它，就算它掛了，Gemini 出問題
+ *   的通知還是會到。
  *
  * === 觸發條件 ===
  *   群組：訊息開頭是手動觸發詞（查 / !fact / !check…），或 @ 提到機器人，
@@ -52,8 +66,9 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.3';
+const SCRIPT_VERSION = '1.2.4';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
+const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api.line.me/v2/bot/message/'; // + messageId + '/content'
 const LINE_API_BASE = 'https://api.line.me/v2/bot/';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
@@ -970,6 +985,7 @@ function panelFlex(s) {
   const groupNames = jsonProp('GROUP_NAMES', {});
   const groupCount = Object.keys(groupNames).length;
   const monthlyOk = ensureMonthlyTrigger(); // 打開面板時檢查排程，不存在就建立
+  const watchdogOk = ensureWatchdogTrigger(); // 守望者排程也一樣，打開面板時建立
   return flexBubble('⚙️ 設定', '只有擁有者可以改', [
     flexSection('自動查核', [
       flexRow('字數下限', s.autoMinChars + ' 字', flexBtn('更改', 'panel:num:AUTO_MIN_CHARS'), s.dark),
@@ -995,7 +1011,7 @@ function panelFlex(s) {
       flexRow('深色背景', s.dark ? '開' : '關', flexBtn('切換', 'panel:toggle:DARK_BG'), s.dark)
     ], s.dark),
     flexSep(),
-    { type: 'text', text: '版本 ' + SCRIPT_VERSION + ' · 每月檢查：' + (monthlyOk ? '已排程' : '未排程') + ' · 名單：' + (s.listsUpdated || '未更新'), size: 'xs', color: '#aaaaaa', align: 'center' }
+    { type: 'text', text: '版本 ' + SCRIPT_VERSION + ' · 每月檢查：' + (monthlyOk ? '已排程' : '未排程') + ' · 守望者：' + (watchdogOk ? '已排程' : '未排程') + ' · 名單：' + (s.listsUpdated || '未更新'), size: 'xs', color: '#aaaaaa', align: 'center' }
   ], flexUriBtn('❤️ 支持專案', 'https://ko-fi.com/jameslee0623'), s.dark);
 }
 
@@ -1179,6 +1195,104 @@ function ensureMonthlyTrigger() {
     return true;
   } catch (err) {
     console.log('建立每月排程失敗: ' + err);
+    return false;
+  }
+}
+
+// ---------- 守望者（自己檢查自己） ----------
+// 每 15 分鐘跑一次。先用備用模型 Lite 試一次（每天 500 次），失敗才試主要
+// 模型一次（每天只有 20 次，不能每 15 分鐘試）；兩個都失敗才算一次失敗。
+// 連續失敗 2 次才 push 通知擁有者，避免一次短暫 503 就吵人。通知發出去後
+// 計數歸零，還在壞的話 30 分鐘後會再通知一次。推播計入每月 200 則免費額度。
+function pushLine(userId, text) {
+  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (!token || !userId) return false;
+  try {
+    const res = UrlFetchApp.fetch(LINE_PUSH_URL, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + token },
+      payload: JSON.stringify({ to: userId, messages: [{ type: 'text', text: text }] }),
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() !== 200) {
+      console.log('LINE push 失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.log('LINE push 連線失敗: ' + err);
+    return false;
+  }
+}
+
+// 先報平安：外面（Healthchecks）靠這個知道機器人還活著。沒設網址就跳過。
+function pingHealthchecks() {
+  const url = prop('HEALTHCHECKS_URL', '');
+  if (!url) return;
+  try {
+    UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  } catch (err) {
+    console.log('Healthchecks ping 失敗: ' + err);
+  }
+}
+
+function watchdogCheck() {
+  const s = settings();
+  const key = prop('GEMINI_API_KEY', '');
+  pingHealthchecks();
+  if (!key) {
+    console.log('守望者：沒設 GEMINI_API_KEY，無法檢查');
+    return;
+  }
+  if (verifyModel(s.fallback, key) || verifyModel(s.model, key)) {
+    setProp('WATCHDOG_FAILS', '0');
+    return;
+  }
+  const fails = numProp('WATCHDOG_FAILS', 0) + 1;
+  setProp('WATCHDOG_FAILS', String(fails));
+  console.log('守望者：兩個模型都連不上，連續失敗 ' + fails + ' 次');
+  if (fails < 2) return;
+  if (!s.ownerId) {
+    console.log('守望者：沒有擁有者，無法推播通知');
+    return;
+  }
+  if (pushLine(s.ownerId, '查核機器人連不上 Gemini（主要和備用模型都失敗），請檢查。')) {
+    setProp('WATCHDOG_FAILS', '0');
+  }
+}
+
+// 手動備用：設定面板打開時會自動建立排程，這個函數是在編輯器裡手動建立用的，跑兩次不會重複。
+function setupWatchdog() {
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(function (tr) {
+    if (tr.getHandlerFunction() === 'watchdogCheck') ScriptApp.deleteTrigger(tr);
+  });
+  ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(15).create();
+  console.log('守望者已排程：每 15 分鐘檢查一次');
+}
+
+// 設定面板打開時檢查排程：不存在就建立，面板最下面會顯示有沒有排程。
+function watchdogExists() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    for (let i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === 'watchdogCheck') return true;
+    }
+  } catch (err) {
+    console.log('檢查守望者排程失敗: ' + err);
+  }
+  return false;
+}
+
+function ensureWatchdogTrigger() {
+  try {
+    if (watchdogExists()) return true;
+    ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(15).create();
+    console.log('守望者已排程：每 15 分鐘檢查一次');
+    return true;
+  } catch (err) {
+    console.log('建立守望者排程失敗: ' + err);
     return false;
   }
 }
@@ -1446,6 +1560,7 @@ function replyFlex(replyToken, flex) {
     '回覆上限：' + s.maxReplyChars + ' 字',
     '版本：' + SCRIPT_VERSION,
     '每月檢查：' + (triggerExists() ? '已排程' : '未排程'),
+    '守望者：' + (watchdogExists() ? '已排程' : '未排程'),
     '名單：' + (s.listsUpdated || '未更新'),
     '直接改：傳送「字數 <數字>」「提示詞」'
   ];
