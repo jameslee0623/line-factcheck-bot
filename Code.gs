@@ -31,6 +31,7 @@
  *   ALLOW_<groupId>           — 該群組可以自動查核的人（JSON，面板設定；沒設就是全部人）
  *   PANEL_<ownerId>           — 設定面板的進行狀態（JSON，機器人自己寫）
  *   HEALTHCHECKS_URL          — Healthchecks 的 ping 網址（healthchecks.io 免費申請）；沒設就不 ping
+ *   LAST_HC_PING              — 上次 ping Healthchecks 的時間（毫秒，機器人自己寫）
  *   WATCHDOG_FAILS            — 守望者連續失敗次數（機器人自己寫）
  *
  * === 模型和名單每月檢查 ===
@@ -51,7 +52,8 @@
  *   就要花一次搜尋額度，每 15 分鐘測會把每月 $10 額度燒光；而且 Exa
  *   壞了機器人還能回答（改用 Google 搜尋），不算停機。完全死掉（排程
  *   停了、部署刪了）時守望者自己也跑不起來——那要靠外面的 Healthchecks：
- *   每次檢查都 ping 它一次，斷了它就寄信通知。Healthchecks 自己不能
+ *   每天 ping 它一次，斷了它就寄信通知（Healthchecks 那邊的檢查週期
+ *   也要設成 1 天）。Healthchecks 自己不能
  *   監控自己，但 LINE 推播那條路不經過它，就算它掛了，Gemini 出問題
  *   的通知還是會到。
  *
@@ -66,7 +68,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.4';
+const SCRIPT_VERSION = '1.2.5';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api.line.me/v2/bot/message/'; // + messageId + '/content'
@@ -1226,12 +1228,21 @@ function pushLine(userId, text) {
   }
 }
 
-// 先報平安：外面（Healthchecks）靠這個知道機器人還活著。沒設網址就跳過。
+// 每天報一次平安：外面（Healthchecks）靠這個知道機器人還活著。沒設網址就跳過。
+// 24 小時內 ping 過就跳過，免得一直 ping；ping 失敗（對方沒回 200）不記時間，
+// 下次檢查（15 分鐘後）會再試一次。檢查本身還是每 15 分鐘跑，只有 ping 是每天一次。
+const HC_PING_INTERVAL_MS = 24 * 60 * 60 * 1000;
 function pingHealthchecks() {
   const url = prop('HEALTHCHECKS_URL', '');
   if (!url) return;
+  if (Date.now() - numProp('LAST_HC_PING', 0) < HC_PING_INTERVAL_MS) return;
   try {
-    UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) {
+      setProp('LAST_HC_PING', String(Date.now()));
+    } else {
+      console.log('Healthchecks ping 失敗 ' + res.getResponseCode());
+    }
   } catch (err) {
     console.log('Healthchecks ping 失敗: ' + err);
   }

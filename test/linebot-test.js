@@ -133,6 +133,9 @@ function fresh() {
           if (state.terminator === 'throw') throw new Error('terminator down');
           return resp(state.terminatorCode || 200, state.terminator || '');
         }
+        if (url.indexOf('hc-ping.com') !== -1) {
+          return resp(state.hcCode || 200, 'ok');
+        }
         // anything else: link fetch
         return resp(state.linkCode, state.linkHtml);
       },
@@ -340,11 +343,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.4', () => {
+t('14. doPost logs Bot version 1.2.5', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.4') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.5') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -888,13 +891,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.4') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.5') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.4') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.5') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1714,6 +1717,45 @@ t('125. watchdog: no Healthchecks URL, no ping, no crash', () => {
   e.sb.watchdogCheck();
   assert(!e.calls.some(c => c.url.indexOf('hc-ping.com') !== -1), 'no ping without URL');
   eq(e.pushes.length, 0, 'no push');
+});
+
+t('126. heartbeat: pings once a day, second run within 24h does not ping again', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.sb.watchdogCheck();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'pinged on first run');
+  const last = Number(e.props.get('LAST_HC_PING'));
+  assert(Date.now() - last < 60000, 'last ping time recorded: ' + last);
+  e.sb.watchdogCheck();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'no second ping within 24h');
+});
+
+t('127. heartbeat: recent ping skipped, Gemini check still runs', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.props.set('LAST_HC_PING', String(Date.now() - 60 * 60 * 1000));
+  e.sb.watchdogCheck();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 0, 'no ping, pinged 1h ago');
+  assert(e.calls.some(c => c.url.indexOf('gemini-3.5-flash-lite') !== -1), 'Gemini still checked');
+});
+
+t('128. heartbeat: failed ping does not record time, next run retries', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.state.hcCode = 500;
+  e.sb.watchdogCheck();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'ping attempted');
+  eq(e.props.get('LAST_HC_PING'), undefined, 'failed ping not recorded');
+  e.state.hcCode = 200;
+  e.sb.watchdogCheck();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 2, 'retried on next run');
+  assert(e.props.get('LAST_HC_PING'), 'time recorded after success');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
