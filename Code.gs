@@ -31,7 +31,6 @@
  *   ALLOW_<groupId>           — 該群組可以自動查核的人（JSON，面板設定；沒設就是全部人）
  *   PANEL_<ownerId>           — 設定面板的進行狀態（JSON，機器人自己寫）
  *   HEALTHCHECKS_URL          — Healthchecks 的 ping 網址（healthchecks.io 免費申請）；沒設就不 ping
- *   LAST_HC_PING              — 上次 ping Healthchecks 的時間（毫秒，機器人自己寫）
  *   WATCHDOG_FAILS            — 守望者連續失敗次數（機器人自己寫）
  *
  * === 模型和名單每月檢查 ===
@@ -46,14 +45,13 @@
  *
  * === 守望者（自己檢查自己） ===
  *   每 15 分鐘跑一次 watchdogCheck（排程不用手動建立，打開設定面板時
- *   機器人自己建立）。先用備用模型 Lite 試一次（每天 500 次），失敗才
- *   試主要模型一次（每天只有 20 次，不能每 15 分鐘試）；兩個都失敗才算
- *   一次失敗，連續失敗 2 次才 push 通知擁有者。Exa 不在檢查裡：測一次
+ *   機器人自己建立）。只用備用模型 Lite 試一次（每天 500 次）；主要模型
+ *   每天只有 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，
+ *   連續失敗 2 次才 push 通知擁有者。Exa 不在檢查裡：測一次
  *   就要花一次搜尋額度，每 15 分鐘測會把每月 $10 額度燒光；而且 Exa
  *   壞了機器人還能回答（改用 Google 搜尋），不算停機。完全死掉（排程
  *   停了、部署刪了）時守望者自己也跑不起來——那要靠外面的 Healthchecks：
- *   每天 ping 它一次，斷了它就寄信通知（Healthchecks 那邊的檢查週期
- *   也要設成 1 天）。Healthchecks 自己不能
+ *   每次檢查都 ping 它一次，斷了它就寄信通知。Healthchecks 自己不能
  *   監控自己，但 LINE 推播那條路不經過它，就算它掛了，Gemini 出問題
  *   的通知還是會到。
  *
@@ -68,7 +66,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.5';
+const SCRIPT_VERSION = '1.2.6';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api.line.me/v2/bot/message/'; // + messageId + '/content'
@@ -1202,10 +1200,12 @@ function ensureMonthlyTrigger() {
 }
 
 // ---------- 守望者（自己檢查自己） ----------
-// 每 15 分鐘跑一次。先用備用模型 Lite 試一次（每天 500 次），失敗才試主要
-// 模型一次（每天只有 20 次，不能每 15 分鐘試）；兩個都失敗才算一次失敗。
-// 連續失敗 2 次才 push 通知擁有者，避免一次短暫 503 就吵人。通知發出去後
+// 每 15 分鐘跑一次。只試備用模型 Lite（每天 500 次）；主要模型每天只有
+// 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，連續失敗
+// 2 次才 push 通知擁有者，避免一次短暫 503 就吵人。通知發出去後
 // 計數歸零，還在壞的話 30 分鐘後會再通知一次。推播計入每月 200 則免費額度。
+// 注意：只看備用模型，所以備用模型壞了、主要模型還好的時候也會通知——
+// 那時機器人還能回答，只是備用沒了，主要模型的 20 次用完就會全停。
 function pushLine(userId, text) {
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token || !userId) return false;
@@ -1228,21 +1228,12 @@ function pushLine(userId, text) {
   }
 }
 
-// 每天報一次平安：外面（Healthchecks）靠這個知道機器人還活著。沒設網址就跳過。
-// 24 小時內 ping 過就跳過，免得一直 ping；ping 失敗（對方沒回 200）不記時間，
-// 下次檢查（15 分鐘後）會再試一次。檢查本身還是每 15 分鐘跑，只有 ping 是每天一次。
-const HC_PING_INTERVAL_MS = 24 * 60 * 60 * 1000;
+// 先報平安：外面（Healthchecks）靠這個知道機器人還活著。沒設網址就跳過。
 function pingHealthchecks() {
   const url = prop('HEALTHCHECKS_URL', '');
   if (!url) return;
-  if (Date.now() - numProp('LAST_HC_PING', 0) < HC_PING_INTERVAL_MS) return;
   try {
-    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-    if (res.getResponseCode() === 200) {
-      setProp('LAST_HC_PING', String(Date.now()));
-    } else {
-      console.log('Healthchecks ping 失敗 ' + res.getResponseCode());
-    }
+    UrlFetchApp.fetch(url, { muteHttpExceptions: true });
   } catch (err) {
     console.log('Healthchecks ping 失敗: ' + err);
   }
@@ -1256,19 +1247,19 @@ function watchdogCheck() {
     console.log('守望者：沒設 GEMINI_API_KEY，無法檢查');
     return;
   }
-  if (verifyModel(s.fallback, key) || verifyModel(s.model, key)) {
+  if (verifyModel(s.fallback, key)) {
     setProp('WATCHDOG_FAILS', '0');
     return;
   }
   const fails = numProp('WATCHDOG_FAILS', 0) + 1;
   setProp('WATCHDOG_FAILS', String(fails));
-  console.log('守望者：兩個模型都連不上，連續失敗 ' + fails + ' 次');
+  console.log('守望者：備用模型連不上，連續失敗 ' + fails + ' 次');
   if (fails < 2) return;
   if (!s.ownerId) {
     console.log('守望者：沒有擁有者，無法推播通知');
     return;
   }
-  if (pushLine(s.ownerId, '查核機器人連不上 Gemini（主要和備用模型都失敗），請檢查。')) {
+  if (pushLine(s.ownerId, '查核機器人連不上 Gemini 備用模型，請檢查。')) {
     setProp('WATCHDOG_FAILS', '0');
   }
 }

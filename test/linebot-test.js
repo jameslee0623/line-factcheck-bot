@@ -343,11 +343,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.5', () => {
+t('14. doPost logs Bot version 1.2.6', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.5') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.6') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -891,13 +891,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.5') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.6') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.5') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.6') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1643,15 +1643,15 @@ t('118. watchdog: Lite answers, no push, fails reset, Healthchecks pinged', () =
   assert(!e.calls.some(c => c.url.indexOf('gemini-3.8-flash') !== -1), 'primary NOT tested when Lite works');
 });
 
-t('119. watchdog: Lite fails, primary answers, no push, primary was tested', () => {
+t('119. watchdog: Lite fails, primary is never tested, fails is 1', () => {
   const e = fresh();
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('GEMINI_API_KEY', 'test-key');
   e.state.gemini = (url) => url.indexOf('gemini-3.5-flash-lite') !== -1 ? e.resp(500, 'err') : e.resp(200, e.geminiOk());
   e.sb.watchdogCheck();
-  eq(e.pushes.length, 0, 'no push, bot can still answer');
-  eq(e.props.get('WATCHDOG_FAILS'), '0', 'fails reset');
-  assert(e.calls.some(c => c.url.indexOf('gemini-3.8-flash') !== -1), 'primary tested after Lite failed');
+  eq(e.pushes.length, 0, 'no push on first failure');
+  eq(e.props.get('WATCHDOG_FAILS'), '1', 'Lite failure counted');
+  assert(!e.calls.some(c => c.url.indexOf('gemini-3.8-flash') !== -1), 'primary NOT tested, quota saved for users');
 });
 
 t('120. watchdog: both models fail once, no push yet, fails is 1', () => {
@@ -1719,31 +1719,28 @@ t('125. watchdog: no Healthchecks URL, no ping, no crash', () => {
   eq(e.pushes.length, 0, 'no push');
 });
 
-t('126. heartbeat: pings once a day, second run within 24h does not ping again', () => {
+t('126. heartbeat: pings on every run, back to 15 minutes', () => {
   const e = fresh();
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('GEMINI_API_KEY', 'test-key');
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
   e.sb.watchdogCheck();
-  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'pinged on first run');
-  const last = Number(e.props.get('LAST_HC_PING'));
-  assert(Date.now() - last < 60000, 'last ping time recorded: ' + last);
   e.sb.watchdogCheck();
-  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'no second ping within 24h');
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 2, 'pinged on both runs');
 });
 
-t('127. heartbeat: recent ping skipped, Gemini check still runs', () => {
+t('127. heartbeat: ping happens even when the Gemini check fails', () => {
   const e = fresh();
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('GEMINI_API_KEY', 'test-key');
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
-  e.props.set('LAST_HC_PING', String(Date.now() - 60 * 60 * 1000));
+  e.state.gemini = () => e.resp(500, 'err');
   e.sb.watchdogCheck();
-  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 0, 'no ping, pinged 1h ago');
-  assert(e.calls.some(c => c.url.indexOf('gemini-3.5-flash-lite') !== -1), 'Gemini still checked');
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'pinged anyway');
+  eq(e.props.get('WATCHDOG_FAILS'), '1', 'failure still counted');
 });
 
-t('128. heartbeat: failed ping does not record time, next run retries', () => {
+t('128. heartbeat: ping failure does not break the watchdog', () => {
   const e = fresh();
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('GEMINI_API_KEY', 'test-key');
@@ -1751,11 +1748,7 @@ t('128. heartbeat: failed ping does not record time, next run retries', () => {
   e.state.hcCode = 500;
   e.sb.watchdogCheck();
   eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'ping attempted');
-  eq(e.props.get('LAST_HC_PING'), undefined, 'failed ping not recorded');
-  e.state.hcCode = 200;
-  e.sb.watchdogCheck();
-  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 2, 'retried on next run');
-  assert(e.props.get('LAST_HC_PING'), 'time recorded after success');
+  eq(e.props.get('WATCHDOG_FAILS'), '0', 'watchdog still completed');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
