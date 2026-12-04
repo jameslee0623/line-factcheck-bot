@@ -691,6 +691,11 @@ function doPost(e) {
     // Apps Script 的 doPost 看不到 HTTP header，無法驗 LINE 簽名，
     // 改用 webhook URL 後面的 ?token=... 驗證（在 LINE Console 設定 webhook 時加上）。
     const needToken = prop('WEBHOOK_TOKEN', '');
+    if (!needToken) {
+      // 沒設 token 就等於沒上鎖：知道 /exec 網址的人都能偽造 webhook，
+      // 燒 Gemini 額度、往群組裡回話。現有部署沒設也能跑，所以只警告、不擋。
+      console.log('警告：未設定 WEBHOOK_TOKEN，webhook 沒有驗證，任何人都能偽造呼叫。請在設定裡加上。');
+    }
     if (needToken) {
       const got = (e && e.parameter && e.parameter.token) || '';
       if (got !== needToken) {

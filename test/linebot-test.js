@@ -2741,6 +2741,27 @@ t('197. link with trailing ascii punctuation (!, ), .) is stripped', () => {
   assert(calls[0].url === 'https://example.com/article', 'punctuation stripped: ' + calls[0].url);
 });
 
+t('198. doPost without WEBHOOK_TOKEN logs a warning but still serves', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) } });
+  assert(e.logs.some(l => l.indexOf('WEBHOOK_TOKEN') !== -1), 'warning logged: ' + e.logs.join(' / '));
+  eq(e.replies.length, 1, 'still serves the message');
+});
+
+t('199. doPost with WEBHOOK_TOKEN set logs no warning', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('WEBHOOK_TOKEN', 'secret');
+  e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'secret' } });
+  assert(!e.logs.some(l => l.indexOf('WEBHOOK_TOKEN') !== -1), 'no warning: ' + e.logs.join(' / '));
+  eq(e.replies.length, 1, 'serves the message');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
