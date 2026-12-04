@@ -2762,6 +2762,19 @@ t('199. doPost with WEBHOOK_TOKEN set logs no warning', () => {
   eq(e.replies.length, 1, 'serves the message');
 });
 
+t('200. quoted bare TikTok link in group: refusal only, no checking push', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('SHOW_CHECKING', '1');
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'text', text: 'https://www.tiktok.com/@x/video/1234567890123456789' } }));
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '查', quotedMessageId: 'm1' } }));
+  assert(replyTexts(e).some(t => t.indexOf('只支援 YouTube') !== -1), 'refusal sent');
+  eq(e.pushes.length, 0, 'no checking push for an instant refusal');
+  eq(geminiCalls(e).length, 0, 'no Gemini call');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

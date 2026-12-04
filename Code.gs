@@ -831,6 +831,13 @@ function handleEvent(ev) {
         replyLine(token, '找不到被回覆的那則訊息（只記得最近 6 小時的文字、圖片和影片），請把文字複製給我。', s);
         return;
       }
+      // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜。
+      // 拒絕要放在查詢中提示前面：拒絕是馬上能回的，不用先推一則「查詢中」。
+      const qUrl = firstUrl(target.text);
+      if (qUrl && isVideoUrl(qUrl) && !isYouTubeUrl(qUrl) && target.text.replace(qUrl, '').trim() === '') {
+        replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
+        return;
+      }
       showChecking(isGroup ? groupId : src.userId, isGroup, s);
       if (target.type === 'image') {
         const imageB64 = downloadLineImage(target.id);
@@ -848,12 +855,6 @@ function handleEvent(ev) {
       }
       let q = target.sender ? '以下是' + target.sender + '說的話，請查核：\n' + target.text
         : '以下是被回覆的訊息，請查核：\n' + target.text;
-      // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜
-      const qUrl = firstUrl(target.text);
-      if (qUrl && isVideoUrl(qUrl) && !isYouTubeUrl(qUrl) && target.text.replace(qUrl, '').trim() === '') {
-        replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
-        return;
-      }
       const qLe = linkEnrichment(firstUrl(q), s, target.text);
       if (qLe.failed) {
         replyLine(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s);
