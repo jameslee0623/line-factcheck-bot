@@ -69,13 +69,21 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.23';
+const SCRIPT_VERSION = '1.2.24';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
 const LINE_API_BASE = 'https://api.line.me/v2/bot/';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
+// 免費版 Gemini 額度（每分鐘 / 每天）。429 的回應裡常常沒有 PerMinute /
+// PerDay 標記，這時就看機器人自己的計數來判斷是哪一種。
+// 只有這兩個型號寫在這裡；換了新模型、表裡沒有的，就只看回應標記，分不出來就回通用訊息。
+// 注意：這個計數只算機器人自己打的電話；同一把金鑰在 AI Studio 用掉的額度算不到。
+const GEMINI_FREE_LIMITS = {
+  'gemini-3.8-flash': { rpm: 5, rpd: 20 },
+  'gemini-3.5-flash-lite': { rpm: 15, rpd: 500 }
+};
 const TRIGGERS_DEFAULT = ['?查', '?fact', '?check', '?factcheck', '查', '查一下', '幫我查'];
 const PANEL_TRIGGERS = ['設定', 'setting', 'settings']; // 整則訊息只有這幾個字才開面板
 const VIDEO_URL_RE = /youtube\.com|youtu\.be|vimeo\.com|tiktok\.com|facebook\.com\/watch|instagram\.com\/reel/i;
@@ -1268,6 +1276,7 @@ function rankFlashModels(models, lite) {
 // 用一個很小的請求確認這個模型真的能用（免費額度內）。
 function verifyModel(name, key) {
   try {
+    recordGeminiCall(name); // 守望 ping 也是 generateContent，要算進額度
     const res = UrlFetchApp.fetch(GEMINI_BASE + encodeURIComponent(name) + ':generateContent?key=' + encodeURIComponent(key), {
       method: 'post',
       contentType: 'application/json',
@@ -1627,9 +1636,9 @@ function askGemini(question, media, s, searchQuery) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
     const res2 = callGeminiModel(fallback, key, q, media, s, !searched);
     if (res2.ok) return attachSources(res2.text, searched ? searchItems : res2.sources);
-    return friendlyGeminiError(res2.code, res2.body);
+    return friendlyGeminiError(res2.code, res2.body, fallback);
   }
-  return friendlyGeminiError(res.code, res.body);
+  return friendlyGeminiError(res.code, res.body, primary);
 }
 
 // 呼叫 Gemini（必要時會重試）。成功回傳 { ok: true, text }，失敗回傳 { ok: false, code, body }。
@@ -1668,6 +1677,7 @@ function callGeminiModel(model, key, question, media, s, useTools) {
 // 真正送一次請求。useTools=true 會附上 Google 搜尋。
 function tryOnce(model, key, question, media, useTools, s) {
   s = s || settings();
+  recordGeminiCall(model); // 每打一次就記一次，429 沒有標記時靠這個計數來分每分鐘還是每天
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
 
   const parts = [{ text: s.systemPrompt + '\n\n要查核的內容：\n' + question }];
@@ -1730,15 +1740,53 @@ function tryOnce(model, key, question, media, useTools, s) {
   return { ok: true, text: text.trim(), sources: sources };
 }
 
+// 記一次 Gemini generateContent 呼叫：今天第幾次、最近 60 秒第幾次。
+// 存在 Script Properties，跨執行都留著。日期用機器人時區的年月日（Google
+// 額度按太平洋午夜換日，機器人時區就是美西時間）。
+// 並行執行偶爾會互相蓋掉一次，計數只用來判斷 429 種類，差一次沒關係，所以不用鎖。
+function recordGeminiCall(model) {
+  if (!model) return;
+  const d = new Date();
+  const today = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
+  const dayKey = 'GEM_DAY_' + model;
+  const dayParts = prop(dayKey, '').split(':');
+  const dayCount = (dayParts[0] === today ? parseInt(dayParts[1], 10) || 0 : 0) + 1;
+  setProp(dayKey, today + ':' + dayCount);
+  const minKey = 'GEM_MIN_' + model;
+  const now = Date.now();
+  const stamps = (jsonProp(minKey, []) || []).filter(function (t) { return now - t < 60000; });
+  stamps.push(now);
+  if (stamps.length > 100) stamps.splice(0, stamps.length - 100);
+  setProp(minKey, JSON.stringify(stamps));
+}
+
+// 讀計數：{ day: 今天幾次, min: 最近 60 秒幾次 }。
+function geminiCallCounts(model) {
+  const d = new Date();
+  const today = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
+  const dayParts = prop('GEM_DAY_' + model, '').split(':');
+  const day = dayParts[0] === today ? (parseInt(dayParts[1], 10) || 0) : 0;
+  const now = Date.now();
+  const stamps = (jsonProp('GEM_MIN_' + model, []) || []).filter(function (t) { return now - t < 60000; });
+  return { day: day, min: stamps.length };
+}
+
 // 兩個模型都失敗時，給群組看的白話訊息。
 // 429 有兩種，要分清楚：每分鐘太多（等一分鐘就好）、每天太多（明天再試）。
-// 先看 quotaId（PerMinute / PerDay 最準），再看 retryDelay。
-function friendlyGeminiError(code, body) {
+// 先看 quotaId（PerMinute / PerDay 最準），再看 retryDelay；都沒有時，
+// 看機器人自己的計數（今天打幾次、最近 60 秒打幾次）對照免費額度表來判斷。
+function friendlyGeminiError(code, body, model) {
   if (code === 429) {
     const b = body || '';
     if (/PerMinute/i.test(b)) return '問太快了，等一分鐘再試一次。';
     if (/PerDay/i.test(b)) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
     if (/retryDelay|per minute/i.test(b)) return '問太快了，等一分鐘再試一次。';
+    const limits = (model && GEMINI_FREE_LIMITS[model]) || null;
+    if (limits) {
+      const counts = geminiCallCounts(model);
+      if (counts.day >= limits.rpd) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
+      if (counts.min >= limits.rpm) return '問太快了，等一分鐘再試一次。';
+    }
     return '免費額度暫時用完了，等一會兒再試，如果還是不行就明天再試。';
   }
   if (code === 404) return '模型名稱可能已退役，機器人會在每月檢查時自動換一個新的模型。';

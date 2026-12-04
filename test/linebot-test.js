@@ -382,11 +382,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.23', () => {
+t('14. doPost logs Bot version 1.2.24', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.23') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.24') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -941,13 +941,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.23') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.24') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.23') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.24') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2475,6 +2475,67 @@ t('176. oEmbed and InnerTube both work: InnerTube title wins', () => {
   const oi = e.calls.findIndex(c => c.url.indexOf('oembed') !== -1);
   const yi = e.calls.findIndex(c => c.url.indexOf('youtubei/v1/player') !== -1);
   assert(oi !== -1 && yi !== -1 && oi < yi, 'oEmbed runs before InnerTube');
+});
+
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
+}
+
+t('177. both models 429, no markers, low counts: generic message unchanged', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(replyTexts(e)[0].indexOf('等一會兒再試') !== -1, 'generic msg: ' + replyTexts(e)[0]);
+});
+
+t('178. 429 no markers, Lite day count at limit: daily message from the counter', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEM_DAY_gemini-3.5-flash-lite', todayStr() + ':499');
+  e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(replyTexts(e)[0].indexOf('明天再試') !== -1, 'daily msg: ' + replyTexts(e)[0]);
+});
+
+t('179. 429 no markers, Lite minute count at limit: wait-a-minute message from the counter', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  const now = Date.now();
+  const stamps = [];
+  for (let i = 0; i < 14; i++) stamps.push(now - i * 1000);
+  e.props.set('GEM_MIN_gemini-3.5-flash-lite', JSON.stringify(stamps));
+  e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(replyTexts(e)[0].indexOf('等一分鐘') !== -1, 'per-minute msg: ' + replyTexts(e)[0]);
+});
+
+t('180. body marker beats the counter: PerMinute in body, day count at limit', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEM_DAY_gemini-3.5-flash-lite', todayStr() + ':499');
+  e.state.gemini = () => e.resp(429, { error: { code: 429, details: [{ quotaId: 'PerMinute' }] } });
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(replyTexts(e)[0].indexOf('等一分鐘') !== -1, 'marker wins: ' + replyTexts(e)[0]);
+});
+
+t('181. one successful call is recorded: day 1, minute 1', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(groupEv({ text: '查 台積電要被美國罰款是真的嗎' }));
+  eq(e.props.get('GEM_DAY_gemini-3.8-flash'), todayStr() + ':1', 'day counter');
+  eq(JSON.parse(e.props.get('GEM_MIN_gemini-3.8-flash')).length, 1, 'minute counter');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
