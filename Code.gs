@@ -19,6 +19,7 @@
  *   AUTO_MIN_CHARS            — 自動查核的字數下限（預設 200 字；手動觸發不受限）
  *   MAX_REPLY_CHARS           — 回覆字數上限（預設 5000；LINE 單則訊息上限就是 5000，設滿才不會在來源清單中間被切斷）
  *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 2000 tokens；600 字回答 + 8 條長網址來源約 2100 字，1200 不夠）
+ *   MAX_SEARCH_QUERY_CHARS      — 搜尋問題上限（預設 500 字；超過時先濃縮成摘要再搜）
  *   FETCH_LINK_TEXT           — 1=抓取連結內文再查核，0=只傳連結（預設 1）
  *   IMAGE                     — 1=有字圖片查核（1:1 和群組用同一個開關），0=不查（預設 1）
  *   VIDEO                     — 1=影片檔案查核（1:1 和群組用同一個開關），0=不查（預設 1）；影片連結只查 YouTube
@@ -67,7 +68,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.15';
+const SCRIPT_VERSION = '1.2.16';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
@@ -146,6 +147,7 @@ function settings() {
     autoMinChars: numProp('AUTO_MIN_CHARS', 200),
     maxReplyChars: numProp('MAX_REPLY_CHARS', 5000),
     maxOutputTokens: numProp('MAX_OUTPUT_TOKENS', 2000),
+    maxSearchQueryChars: numProp('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS),
     fetchLinkText: prop('FETCH_LINK_TEXT', '1') !== '0',
     image: prop('IMAGE', '1') !== '0',
     video: prop('VIDEO', '1') !== '0',
@@ -596,15 +598,16 @@ function isDenylisted(url) {
 // 所有搜尋問題（訊息、OCR、影片讀文、字幕、文章內文）都經過這裡，保證不超限。
 const SEARCH_QUERY_MAX_CHARS = 500;
 
-function exaSearch(query) {
+function exaSearch(query, s) {
   const key = prop('EXA_API_KEY', '');
   if (!key || !query) return [];
+  const max = (s && s.maxSearchQueryChars) || SEARCH_QUERY_MAX_CHARS;
   try {
     const res = UrlFetchApp.fetch('https://api.exa.ai/search', {
       method: 'post',
       contentType: 'application/json',
       headers: { 'x-api-key': key },
-      payload: JSON.stringify({ query: query.slice(0, SEARCH_QUERY_MAX_CHARS), type: 'auto', numResults: SEARCH_MAX_RESULTS, userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
+      payload: JSON.stringify({ query: query.slice(0, max), type: 'auto', numResults: SEARCH_MAX_RESULTS, userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
       muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) {
@@ -941,7 +944,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (st.step === 'await_number') {
     const n = parseInt(text, 10);
-    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536] };
+    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000] };
     const lim = limits[st.key] || [0, 10000];
     if (isNaN(n) || n < lim[0] || n > lim[1]) {
       replyLine(token, '請傳送 ' + lim[0] + ' 到 ' + lim[1] + ' 之間的數字，或傳送「取消」離開。', s);
@@ -998,12 +1001,14 @@ function handlePostback(ev) {
   }
   if (p[1] === 'num') {
     const key = p[2];
-    if (key !== 'AUTO_MIN_CHARS' && key !== 'MAX_REPLY_CHARS' && key !== 'MAX_OUTPUT_TOKENS') return;
+    if (key !== 'AUTO_MIN_CHARS' && key !== 'MAX_REPLY_CHARS' && key !== 'MAX_OUTPUT_TOKENS' && key !== 'MAX_SEARCH_QUERY_CHARS') return;
     savePanelState(userId, { step: 'await_number', key: key });
     const cur = key === 'AUTO_MIN_CHARS' ? String(s.autoMinChars)
-      : key === 'MAX_REPLY_CHARS' ? String(s.maxReplyChars) : String(s.maxOutputTokens);
+      : key === 'MAX_REPLY_CHARS' ? String(s.maxReplyChars)
+      : key === 'MAX_OUTPUT_TOKENS' ? String(s.maxOutputTokens) : String(s.maxSearchQueryChars);
     const hint = key === 'AUTO_MIN_CHARS' ? '例如：200'
-      : key === 'MAX_REPLY_CHARS' ? 'LINE 上限 5000，例如：5000' : '例如：2000';
+      : key === 'MAX_REPLY_CHARS' ? 'LINE 上限 5000，例如：5000'
+      : key === 'MAX_OUTPUT_TOKENS' ? '例如：2000' : '例如：500';
     replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark));
     return;
   }
@@ -1137,7 +1142,8 @@ function panelFlex(s) {
     flexSection('群組與成員', [
       flexRow('選擇群組', groupCount ? groupCount + ' 個群組' : '還沒有群組記錄', flexBtn('選擇群組', 'panel:groups'), s.dark),
       flexRow('回覆長度上限', s.maxReplyChars + ' 字', flexBtn('更改', 'panel:num:MAX_REPLY_CHARS'), s.dark),
-      flexRow('回答長度上限', s.maxOutputTokens + ' tokens', flexBtn('更改', 'panel:num:MAX_OUTPUT_TOKENS'), s.dark)
+      flexRow('回答長度上限', s.maxOutputTokens + ' tokens', flexBtn('更改', 'panel:num:MAX_OUTPUT_TOKENS'), s.dark),
+      flexRow('搜尋問題上限', s.maxSearchQueryChars + ' 字', flexBtn('更改', 'panel:num:MAX_SEARCH_QUERY_CHARS'), s.dark)
     ], s.dark),
     flexSep(),
     flexSection('顯示', [
@@ -1472,16 +1478,17 @@ function readMediaText(media, s) {
   return (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
 }
 
-// 搜尋問題超過 500 字時，先請備用模型（Lite）濃縮成 500 字以內的摘要再搜。
-// 直接切前 500 字會丟掉後面的重點。摘要失敗就回原文前 500 字，搜尋照舊走。
+// 搜尋問題超過上限時，先請備用模型（Lite）濃縮成上限以內的摘要再搜。
+// 直接切掉會丟掉後面的重點。摘要失敗就回原文前上限字，搜尋照舊走。
 function summarizeForSearch(text, s) {
-  if (text.length <= SEARCH_QUERY_MAX_CHARS) return text;
+  const max = (s && s.maxSearchQueryChars) || SEARCH_QUERY_MAX_CHARS;
+  if (text.length <= max) return text;
   const key = prop('GEMINI_API_KEY', '');
-  if (!key) return text.slice(0, SEARCH_QUERY_MAX_CHARS);
+  if (!key) return text.slice(0, max);
   const model = s.fallback || s.model;
-  const res = callGeminiModel(model, key, '請把下面這段文字濃縮成 500 字以內的摘要，保留最重要的主張、數字、人名和地名。只要寫摘要，不要加任何判斷或查核。\n\n' + text, '', s, false);
-  if (!res.ok || !res.text) return text.slice(0, SEARCH_QUERY_MAX_CHARS);
-  return res.text.replace(/\s+/g, ' ').trim().slice(0, SEARCH_QUERY_MAX_CHARS);
+  const res = callGeminiModel(model, key, '請把下面這段文字濃縮成 ' + max + ' 字以內的摘要，保留最重要的主張、數字、人名和地名。只要寫摘要，不要加任何判斷或查核。\n\n' + text, '', s, false);
+  if (!res.ok || !res.text) return text.slice(0, max);
+  return res.text.replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
 function askGemini(question, media, s, searchQuery) {
@@ -1507,10 +1514,10 @@ function askGemini(question, media, s, searchQuery) {
   } else if (!media && searchQuery && s.exa) {
     queryText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
   }
-  // 超過 500 字不直接切前 500 字（會丟掉後面的重點），先請備用模型濃縮成摘要再搜。
-  if (queryText.length > SEARCH_QUERY_MAX_CHARS) queryText = summarizeForSearch(queryText, s);
+  // 超過上限不直接切掉（會丟掉後面的重點），先請備用模型濃縮成摘要再搜。
+  if (queryText.length > (s.maxSearchQueryChars || SEARCH_QUERY_MAX_CHARS)) queryText = summarizeForSearch(queryText, s);
   if (queryText.length >= 10) {
-    searchItems = exaSearch(queryText);
+    searchItems = exaSearch(queryText, s);
     // 沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
     // 訊息裡的連結本身不受影響——那是要查核的對象，不是來源。
     if (!isChinaTopic(queryText)) {

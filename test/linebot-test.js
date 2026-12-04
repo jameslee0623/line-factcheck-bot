@@ -367,11 +367,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.15', () => {
+t('14. doPost logs Bot version 1.2.16', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.15') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.16') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -926,13 +926,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.15') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.16') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.15') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.16') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2180,6 +2180,58 @@ t('155. summarize failure falls back to the first 500 chars', () => {
   const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
   assert(query.length === 500, 'fell back to the first 500 chars: ' + query.length);
   assert(query === '甲'.repeat(500), 'fallback is the raw first 500 chars');
+});
+
+t('156. panel shows the search query limit row with default 500', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '設定' }));
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('搜尋問題上限') !== -1, 'row label present');
+  assert(dump.indexOf('500 字') !== -1, 'default 500 shown');
+  assert(dump.indexOf('panel:num:MAX_SEARCH_QUERY_CHARS') !== -1, 'edit postback present');
+});
+
+t('157. panel setting controls the search query cap', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.props.set('MAX_SEARCH_QUERY_CHARS', '100');
+  const longText = '查 ' + '每天吃大蒜可以治百病是真的嗎？'.repeat(30);
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('濃縮') !== -1) return e.resp(200, e.geminiOk('摘'.repeat(600)));
+    return e.resp(200, e.geminiOk());
+  };
+  e.sb.handleEvent(msgEv({ text: longText }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.length === 100, 'cap follows the panel setting: ' + query.length);
+});
+
+t('158. panel number edit sets the search query limit', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:num:MAX_SEARCH_QUERY_CHARS' }));
+  const flex = e.replies[0].messages[0];
+  let clip = null;
+  (function walk(o) {
+    if (o && typeof o === 'object') {
+      if (o.type === 'button' && o.action && o.action.type === 'clipboard') clip = o.action;
+      Object.keys(o).forEach(k => walk(o[k]));
+    }
+  })(flex);
+  assert(clip, 'clipboard button found');
+  eq(clip.clipboardText, '500', 'current number copied');
+  e.sb.handleEvent(msgEv({ text: '300' }));
+  eq(e.props.get('MAX_SEARCH_QUERY_CHARS'), '300', 'property saved');
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('300 字') !== -1, 'panel shows the new limit');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
