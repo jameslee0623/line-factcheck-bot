@@ -544,6 +544,7 @@ t('30. postback toggle flips FETCH_LINK_TEXT and re-shows panel', () => {
   e.sb.handleEvent(postEv({ data: 'panel:toggle:FETCH_LINK_TEXT' }));
   eq(e.props.get('FETCH_LINK_TEXT'), '0', 'flipped off');
   assert(hasFlex(e), 'panel re-shown');
+  e.cache.delete('pb:Uowner:panel:toggle:FETCH_LINK_TEXT'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:toggle:FETCH_LINK_TEXT' }));
   eq(e.props.get('FETCH_LINK_TEXT'), '1', 'flipped back on');
 });
@@ -577,6 +578,7 @@ t('33. postback user toggle flips allow-list', () => {
   e.sb.handleEvent(postEv({ data: 'panel:user:C1:U2' }));
   const map = JSON.parse(e.props.get('ALLOW_C1'));
   assert(map.U1 === true && !map.U2, 'U2 off, U1 on: ' + JSON.stringify(map));
+  e.cache.delete('pb:Uowner:panel:user:C1:U2'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:user:C1:U2' }));
   assert(JSON.parse(e.props.get('ALLOW_C1')).U2 === true, 'U2 back on');
 });
@@ -934,6 +936,7 @@ t('64. toggle IMAGE flips the single property', () => {
   e.sb.handleEvent(postEv({ data: 'panel:toggle:IMAGE' }));
   eq(e.props.get('IMAGE'), '0', 'flipped off');
   assert(hasFlex(e), 'panel re-shown');
+  e.cache.delete('pb:Uowner:panel:toggle:IMAGE'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:toggle:IMAGE' }));
   eq(e.props.get('IMAGE'), '1', 'flipped back on');
 });
@@ -1231,6 +1234,7 @@ t('88. postback toggle flips EXA and re-shows panel', () => {
   e.sb.handleEvent(postEv({ data: 'panel:toggle:EXA' }));
   eq(e.props.get('EXA'), '0', 'flipped off');
   assert(hasFlex(e), 'panel re-shown');
+  e.cache.delete('pb:Uowner:panel:toggle:EXA'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:toggle:EXA' }));
   eq(e.props.get('EXA'), '1', 'flipped back on');
 });
@@ -1666,6 +1670,7 @@ t('116. dark is on by default; toggle flips DARK_BG and the panel follows', () =
   const light = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
   assert(light.indexOf('#262626') === -1, 'light panel has no dark bg');
   assert(light.indexOf('backgroundColor') === -1, 'light panel sets no bg');
+  e.cache.delete('pb:Uowner:panel:toggle:DARK_BG'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:toggle:DARK_BG' }));
   eq(e.props.get('DARK_BG'), '1', 'flipped back on');
 });
@@ -1893,6 +1898,7 @@ t('136. VIDEO toggle flips the property, video off means silence', () => {
   assert(dump.indexOf('影片檔案') !== -1, 'panel shows the video row');
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
   eq(e.replies.length, 1, 'only the panel re-show reply, no video answer');
+  e.cache.delete('pb:Uowner:panel:toggle:VIDEO'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:toggle:VIDEO' }));
   eq(e.props.get('VIDEO'), '1', 'flipped back on');
 });
@@ -2313,6 +2319,7 @@ t('163. panel toggle flips the group checking switch', () => {
   eq(e.props.get('SHOW_CHECKING'), '1', 'switch on');
   const dump = JSON.stringify(e.replies[e.replies.length - 1]);
   assert(dump.indexOf('群組查詢中提示') !== -1, 'panel row present');
+  e.cache.delete('pb:Uowner:panel:toggle:SHOW_CHECKING'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:toggle:SHOW_CHECKING' }));
   eq(e.props.get('SHOW_CHECKING'), '0', 'switch off again');
 });
@@ -2808,6 +2815,17 @@ t('203. trigger word while awaiting a prompt cancels the wait and checks normall
   eq(e.props.has('SYSTEM_PROMPT'), false, 'prompt not overwritten');
   eq(geminiCalls(e).length, 1, 'message checked normally');
   assert(replyTexts(e).some(t => t.indexOf('查核答案') !== -1), 'answer sent');
+});
+
+t('204. double-tap on a toggle within 10s flips only once', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:EXA' }));
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:EXA' }));
+  eq(e.props.get('EXA'), '0', 'flipped once only');
+  eq(e.replies.length, 1, 'panel re-shown once');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

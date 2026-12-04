@@ -1066,6 +1066,12 @@ function handlePostback(ev) {
   const data = (ev.postback && ev.postback.data) || '';
   const p = data.split(':');
   if (p[0] !== 'panel') return;
+  // 連點同一個按鈕：每次點都是新的 postback 事件（新 token），去重擋不住；
+  // 同一個人 10 秒內重複同一個操作只算一次，不然切換開關會連翻兩次等於沒動。
+  const cache = CacheService.getScriptCache();
+  const pbKey = 'pb:' + userId + ':' + data;
+  if (cache.get(pbKey)) return;
+  cache.put(pbKey, '1', 10);
 
   if (p[1] === 'home') {
     replyFlex(token, panelFlex(settings()));
