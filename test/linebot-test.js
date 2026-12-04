@@ -2850,6 +2850,26 @@ t('206. usage text does not promise model changes (panel cannot change models)',
   assert(replyTexts(e)[0].indexOf('改提示詞') !== -1, 'prompt editing mentioned');
 });
 
+t('207. YouTube /live/ link is recognised and checked', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/live/dQw4w9WgXcQ' }));
+  assert(e.calls.some(c => c.url.indexOf('youtubei/v1/player') !== -1), 'InnerTube called for live');
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answered');
+});
+
+t('208. YouTube /v/ link is recognised and checked', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/v/dQw4w9WgXcQ' }));
+  assert(e.calls.some(c => c.url.indexOf('youtubei/v1/player') !== -1), 'InnerTube called for /v/');
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answered');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

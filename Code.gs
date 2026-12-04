@@ -673,13 +673,13 @@ function isVideoUrl(url) {
 }
 
 function isYouTubeUrl(url) {
-  return /youtube\.com\/(watch|shorts|embed)|youtu\.be\//i.test(url || '');
+  return /youtube\.com\/(watch|shorts|embed|live|v)|youtu\.be\//i.test(url || '');
 }
 
-// YouTube 影片 ID 固定 11 個字：watch?v=、youtu.be/、shorts/、embed/ 都能抓。
+// YouTube 影片 ID 固定 11 個字：watch?v=、youtu.be/、shorts/、embed/、live/、v/ 都能抓。
 function youtubeVideoId(url) {
   const u = url || '';
-  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})/) || u.match(/youtu\.be\/([A-Za-z0-9_-]{11})/) || u.match(/youtube\.com\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})/);
+  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})/) || u.match(/youtu\.be\/([A-Za-z0-9_-]{11})/) || u.match(/youtube\.com\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})/);
   return m ? m[1] : '';
 }
 
