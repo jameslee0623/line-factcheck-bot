@@ -21,7 +21,7 @@
  *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 2000 tokens；600 字回答 + 8 條長網址來源約 2100 字，1200 不夠）
  *   FETCH_LINK_TEXT           — 1=抓取連結內文再查核，0=只傳連結（預設 1）
  *   IMAGE                     — 1=有字圖片查核（1:1 和群組用同一個開關），0=不查（預設 1）
- *   VIDEO                     — 1=影片檔案查核（1:1 和群組用同一個開關），0=不查（預設 1）；影片連結永遠不查
+ *   VIDEO                     — 1=影片檔案查核（1:1 和群組用同一個開關），0=不查（預設 1）；影片連結只查 YouTube
  *   EXA_API_KEY               — Exa 免費搜尋金鑰（exa.ai 申請，每月 $10 額度不用信用卡）；沒設就照原本方式回答
  *   EXA                        — 1=即時搜尋開，0=關（預設 1；沒設 EXA_API_KEY 時就算開也不會搜尋）
  *   DENY_<n>                  — 不可靠來源名單（機器人自己寫，每格 9KB 上限所以切成多格）
@@ -58,16 +58,16 @@
  *
  * === 觸發條件 ===
  *   群組：訊息開頭是手動觸發詞（查 / !fact / !check…），或 @ 提到機器人，
- *         或內含網址（影片連結不自動觸發），或純文字超過字數下限；
+ *         或內含網址（YouTube 連結會自動查字幕，其他影片連結不自動觸發），或純文字超過字數下限；
  *         自動查核只對面板裡勾選的人生效，手動觸發任何人都可以用。
  *   1:1 私聊：任何文字都回（方便測試）；有字圖片和影片也可以。
  *   設定面板：1:1 傳送「設定」「setting」「settings」（整則訊息只有這幾個字），只有擁有者可以用。
- *   影片檔案可以查（20MB 以下，大約 1 分鐘的 720p 影片）；影片連結不查。
+ *   影片檔案可以查（20MB 以下，大約 1 分鐘的 720p 影片）；影片連結只查 YouTube（抓字幕稿），其他平台不查。
  */
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.10';
+const SCRIPT_VERSION = '1.2.11';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
@@ -276,6 +276,101 @@ function fetchLinkText(url) {
   } catch (e) {
     return '';
   }
+}
+
+// ---------- YouTube 連結 ----------
+// 抓 YouTube 字幕稿，查影片裡實際說了什麼。不用官方 API：官方 captions.download
+// 只給影片擁有者用，別人的影片會回 403。這裡用播放器自己的 InnerTube 接口
+//（ANDROID 客戶端，不用 key），YouTube 一改接口就可能壞，壞了要再修。
+// 回傳 { transcript, title, description }；沒有字幕時 transcript 是 ''，只有標題和簡介；
+// 抓不到時回 null。字幕最多取前 4000 字，和連結內文上限一樣。
+function fetchYouTubeTranscript(url) {
+  const id = youtubeVideoId(url);
+  if (!id) return null;
+  let player = null;
+  try {
+    const res = UrlFetchApp.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38' } }, videoId: id }),
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() === 200) {
+      try { player = JSON.parse(res.getContentText()); } catch (e) { player = null; }
+    } else {
+      console.log('YouTube InnerTube 失敗，狀態碼：' + res.getResponseCode());
+    }
+  } catch (err) {
+    console.log('YouTube InnerTube 失敗: ' + err);
+  }
+  if (!player) {
+    // InnerTube 抓不到時，用公開的 oEmbed 拿標題，至少能查標題
+    const title = fetchYouTubeTitle(id);
+    return title ? { transcript: '', title: title, description: '' } : null;
+  }
+  const details = player.videoDetails || {};
+  const title = details.title || '';
+  const desc = details.shortDescription || '';
+  const tracks = ((player.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || [];
+  const track = pickCaptionTrack(tracks);
+  if (!track) return { transcript: '', title: title, description: desc };
+  try {
+    const cap = UrlFetchApp.fetch(track.baseUrl + '&fmt=json3', { muteHttpExceptions: true });
+    if (cap.getResponseCode() !== 200) {
+      console.log('YouTube 字幕下載失敗，狀態碼：' + cap.getResponseCode());
+      return { transcript: '', title: title, description: desc };
+    }
+    const capJson = JSON.parse(cap.getContentText());
+    const parts = [];
+    (capJson.events || []).forEach(function (ev) {
+      (ev.segs || []).forEach(function (seg) { if (seg.utf8) parts.push(seg.utf8); });
+    });
+    let text = parts.join('').replace(/\s+/g, ' ').trim();
+    if (text.length > 4000) text = text.slice(0, 4000);
+    return { transcript: text, title: title, description: desc };
+  } catch (err) {
+    console.log('YouTube 字幕下載失敗: ' + err);
+    return { transcript: '', title: title, description: desc };
+  }
+}
+
+// 選字幕軌：中文優先，再英文，最後第一條。自動字幕的 kind 是 'asr'。
+function pickCaptionTrack(tracks) {
+  if (!tracks || !tracks.length) return null;
+  const zh = tracks.filter(function (t) { return /^(zh|cmn|yue)/i.test(t.languageCode || ''); });
+  if (zh.length) return zh[0];
+  const en = tracks.filter(function (t) { return (t.languageCode || '').toLowerCase().indexOf('en') === 0; });
+  if (en.length) return en[0];
+  return tracks[0];
+}
+
+// oEmbed 拿標題：公開接口，不用 key。
+function fetchYouTubeTitle(id) {
+  try {
+    const res = UrlFetchApp.fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id) + '&format=json', { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) return '';
+    return JSON.parse(res.getContentText()).title || '';
+  } catch (err) {
+    return '';
+  }
+}
+
+// 連結加料：YouTube 抓字幕稿，其他一般連結抓內文，其他影片連結不抓（影片本身下載不到）。
+// 回傳 { extra, searchText }：extra 是要接在問題後面的文字，searchText 是給 Exa 搜尋用的問題（YouTube 用標題）。
+function linkEnrichment(url, s) {
+  if (!url) return { extra: '', searchText: '' };
+  if (isYouTubeUrl(url)) {
+    const yt = fetchYouTubeTranscript(url);
+    if (!yt) return { extra: '', searchText: '' };
+    if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript, searchText: yt.title || '' };
+    let extra = '\n\nYouTube 影片標題：' + yt.title + '（沒有字幕，只能看標題和簡介）';
+    if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
+    return { extra: extra, searchText: yt.title || '' };
+  }
+  if (isVideoUrl(url)) return { extra: '', searchText: '' };
+  if (!s.fetchLinkText) return { extra: '', searchText: '' };
+  const page = fetchLinkText(url);
+  return { extra: page ? '\n\n連結內文：\n' + page : '', searchText: '' };
 }
 
 // 每次搜尋拿幾個結果：8 個比 5 個多，模型可以交叉比對；
@@ -528,6 +623,17 @@ function isVideoUrl(url) {
   return VIDEO_URL_RE.test(url || '');
 }
 
+function isYouTubeUrl(url) {
+  return /youtube\.com\/(watch|shorts|embed)|youtu\.be\//i.test(url || '');
+}
+
+// YouTube 影片 ID 固定 11 個字：watch?v=、youtu.be/、shorts/、embed/ 都能抓。
+function youtubeVideoId(url) {
+  const u = url || '';
+  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})/) || u.match(/youtu\.be\/([A-Za-z0-9_-]{11})/) || u.match(/youtube\.com\/(?:shorts|embed)\/([A-Za-z0-9_-]{11})/);
+  return m ? m[1] : '';
+}
+
 // ---------- webhook 入口 ----------
 function doPost(e) {
   console.log('Bot version: ' + SCRIPT_VERSION);
@@ -678,14 +784,15 @@ function handleEvent(ev) {
       }
       let q = target.sender ? '以下是' + target.sender + '說的話，請查核：\n' + target.text
         : '以下是被回覆的訊息，請查核：\n' + target.text;
-      if (s.fetchLinkText) {
-        const url = firstUrl(q);
-        if (url && !isVideoUrl(url)) {
-          const page = fetchLinkText(url);
-          if (page) q = q + '\n\n連結內文：\n' + page;
-        }
+      // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜
+      const qUrl = firstUrl(target.text);
+      if (qUrl && isVideoUrl(qUrl) && !isYouTubeUrl(qUrl) && target.text.replace(qUrl, '').trim() === '') {
+        replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
+        return;
       }
-      const answer = askGemini(q, '', s, target.text);
+      const qLe = linkEnrichment(firstUrl(q), s);
+      if (qLe.extra) q = q + qLe.extra;
+      const answer = askGemini(q, '', s, qLe.searchText || target.text);
       if (answer) replyLine(token, answer, s);
       return;
     }
@@ -698,17 +805,20 @@ function handleEvent(ev) {
       return;
     }
 
-    // 連結：先抓內文再查核（影片連結不抓，影片查核暫停中）
+    // 連結：YouTube 抓字幕稿，其他一般連結抓內文，其他影片連結不抓
     let q = question;
-    if (s.fetchLinkText) {
-      const url = firstUrl(q);
-      if (url && !isVideoUrl(url)) {
-        const page = fetchLinkText(url);
-        if (page) q = q + '\n\n連結內文：\n' + page;
-      }
+    let searchText = question;
+    const linkUrl = firstUrl(q);
+    // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜
+    if (linkUrl && isVideoUrl(linkUrl) && !isYouTubeUrl(linkUrl) && question.replace(linkUrl, '').trim() === '') {
+      replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
+      return;
     }
+    const le = linkEnrichment(linkUrl, s);
+    if (le.extra) q = q + le.extra;
+    if (le.searchText) searchText = le.searchText;
 
-    const answer = askGemini(q, '', s, question);
+    const answer = askGemini(q, '', s, searchText);
     if (!answer) return; // 保險用，現在每條路都會回訊息，不應該是 null
     // 不管多慢都試著回（replyToken 60 秒有效；過期了 LINE 會拒絕，replyLine 會記在 log 裡）
     replyLine(token, answer, s);
@@ -759,9 +869,9 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   // 群組自動查核：先看這個人在不在名單
   const groupId = src.type === 'group' ? src.groupId : (src.type === 'room' ? src.roomId : '');
   if (!isAllowed(groupId, src.userId)) return false;
-  // 影片連結不自動觸發（影片查核暫停）
+  // 影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
   const url = firstUrl(text);
-  if (url) return !isVideoUrl(url);
+  if (url) return !isVideoUrl(url) || isYouTubeUrl(url);
   // 純文字：超過字數下限才自動查核（日常短訊不查，轉發的長謠言才查）
   return text.length >= s.autoMinChars;
 }
@@ -1004,7 +1114,7 @@ function panelFlex(s) {
       flexRow('即時搜尋 (Exa)', s.exa ? '開' : '關', flexBtn('切換', 'panel:toggle:EXA'), s.dark),
       flexRow('有字圖片', s.image ? '開' : '關', flexBtn('切換', 'panel:toggle:IMAGE'), s.dark),
       flexRow('影片檔案', s.video ? '開' : '關', flexBtn('切換', 'panel:toggle:VIDEO'), s.dark),
-      flexRow('影片連結', '暫停', null, s.dark),
+      flexRow('影片連結', '只有 YouTube', null, s.dark),
       flexRow('手動觸發', s.triggers.join(' / '), flexBtn('更改', 'panel:triggers'), s.dark)
     ], s.dark),
     flexSep(),
@@ -1630,7 +1740,7 @@ function replyFlex(replyToken, flex) {
     '即時搜尋：' + (s.exa ? '開' : '關'),
     '有字圖片：' + (s.image ? '開' : '關'),
     '影片檔案：' + (s.video ? '開' : '關'),
-    '影片連結：暫停',
+    '影片連結：只有 YouTube',
     '回覆上限：' + s.maxReplyChars + ' 字',
     '版本：' + SCRIPT_VERSION,
     '每月檢查：' + (triggerExists() ? '已排程' : '未排程'),

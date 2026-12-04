@@ -50,6 +50,14 @@ function fresh() {
     exaCode: 200,
     groupName: '家族長輩群',
     memberName: '爸爸',
+    ytPlayer: {
+      videoDetails: { title: '測試影片：每天吃大蒜可以治百病', shortDescription: '測試影片簡介', lengthSeconds: '120' },
+      captions: { playerCaptionsTracklistRenderer: { captionTracks: [
+        { baseUrl: 'https://example.com/cap-en', languageCode: 'en' },
+        { baseUrl: 'https://example.com/cap-zh', languageCode: 'zh-Hant', kind: 'asr' },
+      ] } },
+    },
+    ytCaptions: { events: [{ segs: [{ utf8: '每天吃大蒜' }] }, { segs: [{ utf8: '可以治百病，是真的嗎？' }] }] },
     modelList: [
       { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
       { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
@@ -141,6 +149,16 @@ function fresh() {
         }
         if (url.indexOf('hc-ping.com') !== -1) {
           return resp(state.hcCode || 200, 'ok');
+        }
+        if (url.indexOf('youtubei/v1/player') !== -1) {
+          if (state.ytPlayerCode && state.ytPlayerCode !== 200) return resp(state.ytPlayerCode, 'err');
+          return resp(200, state.ytPlayer || {});
+        }
+        if (url.indexOf('fmt=json3') !== -1) {
+          return resp(200, state.ytCaptions || { events: [] });
+        }
+        if (url.indexOf('oembed') !== -1) {
+          return resp(200, { title: state.oembedTitle || 'oEmbed 標題' });
         }
         // anything else: link fetch
         return resp(state.linkCode, state.linkHtml);
@@ -349,11 +367,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.10', () => {
+t('14. doPost logs Bot version 1.2.11', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.10') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.11') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -451,12 +469,20 @@ t('25. allow-list: non-listed user long text silent, listed user checked, manual
 });
 
 // ================= video pause =================
-t('26. video URL in group -> silent', () => {
+t('26. YouTube link in group -> checked; other video links -> silent', () => {
   const e = fresh();
-  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
-  e.sb.handleEvent(groupEv({ text: '看看這個 https://www.youtube.com/watch?v=abc123' }));
-  eq(e.replies.length, 0, 'silent for video link');
-  eq(geminiCalls(e).length, 0, 'no gemini');
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(groupEv({ text: '看看這個 https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  eq(e.replies.length, 1, 'YouTube link auto-checked');
+  const e2 = fresh();
+  e2.props.set('GEMINI_API_KEY', 'k');
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.props.set('OWNER_USER_ID', 'Uowner');
+  e2.sb.handleEvent(groupEv({ text: '看看這個 https://www.tiktok.com/@x/video/1234567890123456789' }));
+  eq(e2.replies.length, 0, 'silent for TikTok link');
+  eq(geminiCalls(e2).length, 0, 'no gemini');
 });
 
 t('27. video message in 1:1 -> checked; in group -> silent without allow-list', () => {
@@ -900,13 +926,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.10') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.11') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.10') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.11') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1862,6 +1888,82 @@ t('137. reply to a video with @ checks the video', () => {
   e.sb.handleEvent(msgEv({ message: { type: 'text', text: '查', quotedMessageId: 'vid1', mention: { mentionees: [{ isSelf: true }] } } }));
   eq(e.replies.length, 2, 'quoted video answered');
   assert(replyTexts(e)[1].indexOf('查核答案') !== -1, 'quoted video answer: ' + replyTexts(e)[1]);
+});
+
+t('138. YouTube link in a group auto-checks the transcript', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.sb.handleEvent(groupEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  eq(e.replies.length, 1, 'auto-checked in group');
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answer: ' + replyTexts(e)[0]);
+  const q = geminiQuestion(e);
+  assert(q.indexOf('每天吃大蒜可以治百病') !== -1, 'transcript in question: ' + q);
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  assert(JSON.parse(exaCalls(e)[0].opts.payload).query.indexOf('測試影片') !== -1, 'Exa searched the title');
+});
+
+t('139. YouTube video without captions checks the title and description', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.ytPlayer = { videoDetails: { title: '測試影片：每天吃大蒜可以治百病', shortDescription: '測試影片簡介', lengthSeconds: '120' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } } };
+  e.sb.handleEvent(msgEv({ text: 'https://youtu.be/dQw4w9WgXcQ' }));
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answer: ' + replyTexts(e)[0]);
+  const q = geminiQuestion(e);
+  assert(q.indexOf('沒有字幕') !== -1, 'says no captions: ' + q);
+  assert(q.indexOf('測試影片簡介') !== -1, 'description in question');
+  eq(e.calls.filter(c => c.url.indexOf('fmt=json3') !== -1).length, 0, 'no caption fetch without tracks');
+});
+
+t('140. InnerTube down falls back to oEmbed title', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.ytPlayerCode = 500;
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answer: ' + replyTexts(e)[0]);
+  const q = geminiQuestion(e);
+  assert(q.indexOf('oEmbed 標題') !== -1, 'oEmbed title in question: ' + q);
+});
+
+t('141. bare non-YouTube video link gets the unsupported message', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '查 https://www.tiktok.com/@x/video/1234567890123456789' }));
+  assert(replyTexts(e)[0].indexOf('只支援 YouTube') !== -1, 'unsupported msg: ' + replyTexts(e)[0]);
+  eq(geminiCalls(e).length, 0, 'no gemini call for an unsupported link');
+  const e2 = fresh();
+  e2.props.set('GEMINI_API_KEY', 'k');
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.props.set('OWNER_USER_ID', 'Uowner');
+  e2.sb.handleEvent(groupEv({ text: 'https://www.tiktok.com/@x/video/1234567890123456789' }));
+  eq(e2.replies.length, 0, 'group auto-check stays silent for TikTok links');
+});
+
+t('142. Chinese caption track is preferred over English', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  assert(e.calls.some(c => c.url === 'https://example.com/cap-zh&fmt=json3'), 'zh track fetched: ' + e.calls.map(c => c.url).join(' / '));
+  assert(!e.calls.some(c => c.url.indexOf('cap-en') !== -1), 'en track not fetched');
+});
+
+t('143. panel shows video links as YouTube-only', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
+  assert(dump.indexOf('只有 YouTube') !== -1, 'panel video link row');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
