@@ -69,7 +69,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.24';
+const SCRIPT_VERSION = '1.2.25';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -1392,7 +1392,7 @@ function pushLine(userId, text) {
       method: 'post',
       contentType: 'application/json',
       headers: { Authorization: 'Bearer ' + token },
-      payload: JSON.stringify({ to: userId, messages: [{ type: 'text', text: text }] }),
+      payload: JSON.stringify({ to: userId, messages: [{ type: 'text', text: truncateForLine(text) }] }),
       muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) {
@@ -1899,11 +1899,20 @@ function replyMessages(replyToken, messages) {
   }
 }
 
+// LINE 文字訊息上限 5000 字：超過就切到上限減 2 字再加「……」，總長度絕不超過上限。
+// 回覆和推播都走這裡——超過上限會被 LINE 拒絕（400），使用者什麼都收不到。
+function truncateForLine(text, s) {
+  s = s || settings();
+  const t = (text || '').trim();
+  const max = s.maxReplyChars || 5000;
+  if (t.length <= max) return t;
+  if (max <= 2) return t.slice(0, max);
+  return t.slice(0, max - 2) + '……';
+}
+
 function replyLine(replyToken, text, s) {
   s = s || settings();
-  let t = (text || '').trim();
-  if (t.length > s.maxReplyChars) t = t.slice(0, s.maxReplyChars) + '……';
-  return replyMessages(replyToken, [{ type: 'text', text: t }]);
+  return replyMessages(replyToken, [{ type: 'text', text: truncateForLine(text, s) }]);
 }
 
 // Flex 卡片回覆。萬一卡片被 LINE 拒絕，改回文字版設定（至少擁有者還能改）。

@@ -382,11 +382,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.24', () => {
+t('14. doPost logs Bot version 1.2.25', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.24') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.25') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -941,13 +941,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.24') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.25') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.24') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.25') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1246,13 +1246,13 @@ t('89. long reply (3000 chars) is NOT cut; Gemini asked for 2000 output tokens',
   eq(p.generationConfig.maxOutputTokens, 2000, 'output tokens raised');
 });
 
-t('90. reply over LINE max (6000 chars) is still cut at 5000 with marker', () => {
+t('90. reply over LINE max (6000 chars) is cut to 5000 incl. marker', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.state.gemini = () => e.resp(200, e.geminiOk('答'.repeat(6000), []));
   e.sb.handleEvent(msgEv({ text: '查 這個說法是真的嗎' }));
   const reply = replyTexts(e)[0];
-  eq(reply.length, 5002, '5000 chars + marker');
+  eq(reply.length, 5000, '5000 chars incl. marker');
   assert(reply.endsWith('……'), 'cut marker present');
 });
 
@@ -2536,6 +2536,19 @@ t('181. one successful call is recorded: day 1, minute 1', () => {
   e.sb.handleEvent(groupEv({ text: '查 台積電要被美國罰款是真的嗎' }));
   eq(e.props.get('GEM_DAY_gemini-3.8-flash'), todayStr() + ':1', 'day counter');
   eq(JSON.parse(e.props.get('GEM_MIN_gemini-3.8-flash')).length, 1, 'minute counter');
+});
+
+t('182. push fallback truncates a 6000-char answer to 5000 incl. marker', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.replyCode = 500;
+  e.state.gemini = () => e.resp(200, e.geminiOk('答'.repeat(6000), []));
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.pushes.length, 1, 'one push fallback');
+  eq(e.pushes[0].messages[0].text.length, 5000, 'push truncated to 5000');
+  assert(e.pushes[0].messages[0].text.endsWith('……'), 'cut marker present');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
