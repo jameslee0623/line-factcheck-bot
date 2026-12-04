@@ -343,11 +343,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.8', () => {
+t('14. doPost logs Bot version 1.2.9', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.8') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.9') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -891,13 +891,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.8') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.9') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.8') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.9') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1767,6 +1767,15 @@ t('130. default prompt has no 長輩， answers direct questions directly', () =
   assert(p.indexOf('直接回答就好') !== -1, 'direct-answer rule present');
   assert(p.indexOf('沒有搜尋結果時不要編造來源連結，而且內文不要寫 [1]、[2] 這種編號') !== -1, 'no-search citation rule present');
   assert(p.indexOf('先肯定訊息中正確或有道理的部分') !== -1, 'affirm-first fact-check rule kept');
+});
+
+t('131. image download fetches api-data.line.me, not api.line.me', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
+  e.sb.handleEvent(msgEv({ message: { type: 'image', id: 'mid1' } }));
+  const dl = e.calls.filter(c => c.url.endsWith('/content'));
+  eq(dl.length, 1, 'one content fetch');
+  assert(dl[0].url.indexOf('https://api-data.line.me/v2/bot/message/mid1/content') === 0, 'content host is api-data: ' + dl[0].url);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

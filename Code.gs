@@ -66,10 +66,10 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.8';
+const SCRIPT_VERSION = '1.2.9';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
-const LINE_CONTENT_URL = 'https://api.line.me/v2/bot/message/'; // + messageId + '/content'
+const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
 const LINE_API_BASE = 'https://api.line.me/v2/bot/';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const TRIGGERS_DEFAULT = ['!查', '!fact', '!check', '!factcheck', '查', '查一下', '幫我查'];
@@ -1503,7 +1503,7 @@ function downloadLineImage(messageId) {
       headers: { Authorization: 'Bearer ' + token },
       muteHttpExceptions: true
     });
-    if (res.getResponseCode() !== 200) return '';
+    if (res.getResponseCode() !== 200) { console.log('下載圖片失敗，狀態碼：' + res.getResponseCode()); return ''; }
     return Utilities.base64Encode(res.getContent());
   } catch (err) {
     console.log('下載圖片失敗: ' + err);
