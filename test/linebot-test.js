@@ -367,11 +367,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.12', () => {
+t('14. doPost logs Bot version 1.2.13', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.12') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.13') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -926,13 +926,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.12') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.13') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.12') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.13') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2020,17 +2020,27 @@ t('146. image: OCR failure falls back to the old no-search check', () => {
   eq(exaCalls(e).length, 0, 'no search when OCR fails');
 });
 
-t('147. video: no OCR step, only the main check', () => {
+t('147. video: read step first, then Exa searches what it read', () => {
   const e = fresh();
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('EXA_API_KEY', 'x');
   e.state.videoBytes = 100;
+  e.state.exa = { results: [
+    { title: '2026九合一選舉投票日', url: 'https://example.com/vote2026', text: '2026年九合一選舉11月28日投票。' },
+  ] };
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('請看這段影片') !== -1) return e.resp(200, e.geminiOk('影片裡說 2026 九合一選舉 11 月 28 日投票'));
+    return e.resp(200, e.geminiOk());
+  };
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
   eq(e.replies.length, 1, 'answered');
-  eq(geminiCalls(e).length, 1, 'only the main check, no OCR call');
-  eq(exaCalls(e).length, 0, 'no Exa for video');
+  eq(geminiCalls(e).length, 2, 'read + main check');
+  assert(geminiCalls(e)[0].url.indexOf('gemini-3.5-flash-lite') !== -1, 'read uses Lite');
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  assert(JSON.parse(exaCalls(e)[0].opts.payload).query.indexOf('九合一') !== -1, 'Exa searched what the video said');
+  assert(geminiQuestion(e, 1).indexOf('即時搜尋結果') !== -1, 'main question has search results');
 });
 
 t('148. reply quoting an image also searches via OCR', () => {
@@ -2050,6 +2060,22 @@ t('148. reply quoting an image also searches via OCR', () => {
   e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '查', quotedMessageId: 'im1' } }));
   eq(e.replies.length, 2, 'both image checks answered');
   eq(exaCalls(e).length, 2, 'Exa searched for both the direct and the quoted check');
+});
+
+t('149. video: read failure falls back to the old no-search check', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.videoBytes = 100;
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('請看這段影片') !== -1) return e.resp(500, 'err');
+    return e.resp(200, e.geminiOk());
+  };
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.replies.length, 1, 'answered anyway');
+  eq(exaCalls(e).length, 0, 'no search when the read fails');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

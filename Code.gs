@@ -67,7 +67,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.12';
+const SCRIPT_VERSION = '1.2.13';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
@@ -1446,13 +1446,17 @@ function attachSources(text, items) {
   return stripModelSources(text) + '\n\n資料來源：\n' + formatSourceList(items);
 }
 
-// 圖片先讀字：用備用模型（Lite，500 次/天）把圖片裡的文字寫出來，
+// 先讀內容：圖片用備用模型讀出圖裡的文字；影片用備用模型寫出說了什麼、發生了什麼。
 // 再拿那段文字去即時搜尋。讀不到或失敗就回 ''，查核照舊走（沒有搜尋）。
-function ocrImage(imageB64, s) {
+function readMediaText(media, s) {
   const key = prop('GEMINI_API_KEY', '');
   if (!key) return '';
   const model = s.fallback || s.model;
-  const res = callGeminiModel(model, key, '請把這張圖片裡的所有文字完整寫出來。如果圖片裡沒有文字，就簡單描述圖片在說什麼。只要寫文字和描述，不要加任何判斷或查核。', { mimeType: 'image/jpeg', data: imageB64 }, s, false);
+  const isVideo = (media.mimeType || '').indexOf('video/') === 0;
+  const prompt = isVideo
+    ? '請看這段影片，寫出影片裡說了什麼話、畫面上的文字，以及發生了什麼事。只要寫內容，不要加任何判斷或查核。'
+    : '請把這張圖片裡的所有文字完整寫出來。如果圖片裡沒有文字，就簡單描述圖片在說什麼。只要寫文字和描述，不要加任何判斷或查核。';
+  const res = callGeminiModel(model, key, prompt, media, s, false);
   if (!res.ok) return '';
   return (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
 }
@@ -1467,16 +1471,15 @@ function askGemini(question, media, s, searchQuery) {
     return '查核服務還沒設定好，請管理員檢查設定。';
   }
 
-  // Exa 即時搜尋：文字問題直接拿問題去搜；圖片先用備用模型讀出圖裡的文字，
-  // 再拿那段文字去搜。影片不搜（讀一幀看不到說了什麼）。
-  // 搜尋成功就不用 Google 搜尋工具（免費版 3.x 不能用，會直接 429）。
+  // Exa 即時搜尋：文字問題直接拿問題去搜；圖片和影片先用備用模型讀出內容，
+  // 再拿那段文字去搜。搜尋成功就不用 Google 搜尋工具（免費版 3.x 不能用，會直接 429）。
   // 結果編號 1、2、3… 和回答裡的 [1]、[2] 對上，機器人最後自己附來源清單。
   let q = question;
   let searched = false;
   let searchItems = [];
   let queryText = '';
-  if (media && (media.mimeType || '').indexOf('image/') === 0 && s.exa) {
-    queryText = ocrImage(media.data, s);
+  if (media && s.exa) {
+    queryText = readMediaText(media, s);
   } else if (!media && searchQuery && s.exa) {
     queryText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
   }
