@@ -69,7 +69,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.18';
+const SCRIPT_VERSION = '1.2.19';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -1130,6 +1130,7 @@ function panelFlex(s) {
   const groupCount = Object.keys(groupNames).length;
   const monthlyOk = ensureMonthlyTrigger(); // 打開面板時檢查排程，不存在就建立
   const watchdogOk = ensureWatchdogTrigger(); // 守望者排程也一樣，打開面板時建立
+  const quota = lineQuota(); // 本月推播用量，查不到就顯示「查不到」
   return flexBubble('⚙️ 設定', '只有擁有者可以改', [
     flexSection('自動查核', [
       flexRow('字數下限', s.autoMinChars + ' 字', flexBtn('更改', 'panel:num:AUTO_MIN_CHARS'), s.dark),
@@ -1155,7 +1156,8 @@ function panelFlex(s) {
     ], s.dark),
     flexSep(),
     flexSection('顯示', [
-      flexRow('深色背景', s.dark ? '開' : '關', flexBtn('切換', 'panel:toggle:DARK_BG'), s.dark)
+      flexRow('深色背景', s.dark ? '開' : '關', flexBtn('切換', 'panel:toggle:DARK_BG'), s.dark),
+      flexRow('本月推播用量', quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : quota.used + ' / ' + quota.limit + ' 則') : '查不到', null, s.dark)
     ], s.dark),
     flexSep(),
     { type: 'text', text: '版本 ' + SCRIPT_VERSION + ' · 每月檢查：' + (monthlyOk ? '已排程' : '未排程') + ' · 守望者：' + (watchdogOk ? '已排程' : '未排程') + ' · 名單：' + (s.listsUpdated || '未更新'), size: 'xs', color: '#aaaaaa', align: 'center', wrap: true }
@@ -1396,6 +1398,28 @@ function showChecking(chatId, isGroup, s) {
     if (s.showChecking) pushLine(chatId, '查詢中... 請稍候');
   } catch (err) {
     console.log('查詢中提示失敗: ' + err);
+  }
+}
+
+// 本月推播額度用量（LINE 官方 API）：回傳 {limit, used}，limit 為 null 表示無上限。
+// 拿不到就回傳 null。只在打開面板時查，不影響查核。
+function lineQuota() {
+  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (!token) return null;
+  try {
+    const q = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota', {
+      method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    });
+    if (q.getResponseCode() !== 200) return null;
+    const quota = JSON.parse(q.getContentText());
+    const c = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota/consumption', {
+      method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    });
+    if (c.getResponseCode() !== 200) return null;
+    return { limit: quota.type === 'none' ? null : quota.value, used: JSON.parse(c.getContentText()).totalUsage };
+  } catch (err) {
+    console.log('查推播額度失敗: ' + err);
+    return null;
   }
 }
 
@@ -1814,6 +1838,7 @@ function replyLine(replyToken, text, s) {
 function replyFlex(replyToken, flex) {
   if (replyMessages(replyToken, [flex])) return true;
   const s = settings();
+  const quota = lineQuota();
   const lines = [
     '⚙️ 設定（文字版，卡片打不開）',
     '主要模型：' + s.model,
@@ -1825,6 +1850,7 @@ function replyFlex(replyToken, flex) {
     '影片檔案：' + (s.video ? '開' : '關'),
     '影片連結：只有 YouTube',
     '群組查詢中提示：' + (s.showChecking ? '開' : '關'),
+    '本月推播用量：' + (quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : quota.used + ' / ' + quota.limit + ' 則') : '查不到'),
     '回覆上限：' + s.maxReplyChars + ' 字',
     '版本：' + SCRIPT_VERSION,
     '每月檢查：' + (triggerExists() ? '已排程' : '未排程'),

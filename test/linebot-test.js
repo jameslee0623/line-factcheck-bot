@@ -118,6 +118,14 @@ function fresh() {
           loading.push(JSON.parse(opts.payload));
           return resp(200, '{}');
         }
+        if (url.indexOf('/message/quota/consumption') !== -1) {
+          if (state.quotaCode && state.quotaCode !== 200) return resp(state.quotaCode, 'err');
+          return resp(200, { totalUsage: state.quotaUsed || 0 });
+        }
+        if (url.indexOf('/message/quota') !== -1) {
+          if (state.quotaCode && state.quotaCode !== 200) return resp(state.quotaCode, 'err');
+          return resp(200, { type: state.quotaType || 'limited', value: state.quotaLimit || 200 });
+        }
         if (url.indexOf('/message/') !== -1 && url.endsWith('/content/transcoding')) {
           return resp(200, { status: state.transcodeStatus || 'succeeded' });
         }
@@ -373,11 +381,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.18', () => {
+t('14. doPost logs Bot version 1.2.19', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.18') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.19') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -932,13 +940,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.18') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.19') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.18') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.19') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2328,6 +2336,43 @@ t('165. group image check with the switch on pushes 查詢中', () => {
   eq(e.replies.length, 1, 'answered');
   eq(e.pushes.length, 1, 'one push');
   eq(e.pushes[0].messages[0].text, '查詢中... 請稍候', 'push says checking');
+});
+
+t('166. panel shows this month push usage', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.quotaUsed = 37;
+  e.state.quotaLimit = 200;
+  e.sb.handleEvent(msgEv({ text: '設定' }));
+  const dump = JSON.stringify(e.replies[0]);
+  assert(dump.indexOf('本月推播用量') !== -1, 'quota row present');
+  assert(dump.indexOf('37 / 200') !== -1, 'usage shown');
+});
+
+t('167. panel shows 查不到 when the quota API fails', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.quotaCode = 500;
+  e.sb.handleEvent(msgEv({ text: '設定' }));
+  const dump = JSON.stringify(e.replies[0]);
+  assert(dump.indexOf('本月推播用量') !== -1, 'quota row present');
+  assert(dump.indexOf('查不到') !== -1, 'failure shown');
+});
+
+t('168. panel shows 無上限 on an unlimited plan', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.quotaType = 'none';
+  e.state.quotaUsed = 1234;
+  e.sb.handleEvent(msgEv({ text: '設定' }));
+  const dump = JSON.stringify(e.replies[0]);
+  assert(dump.indexOf('1234 則（無上限）') !== -1, 'unlimited shown');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
