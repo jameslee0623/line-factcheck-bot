@@ -713,7 +713,8 @@ function doPost(e) {
 
 // ---------- 最近訊息 ----------
 // 回覆指定查核用的：機器人收到群組 / 1:1 的每一則文字和圖片訊息，都把 id 和內容
-// 記在 cache 裡（最多 20 則，6 小時）。有人回覆某則訊息並 @ 機器人或打觸發詞時，
+// 記在 cache 裡（最多 20 則，6 小時，每則最多 4000 字，和字幕、內文上限一樣）。
+// 有人回覆某則訊息並 @ 機器人或打觸發詞時，
 // webhook 裡的 quotedMessageId 可以對到這裡的 id，就能查被回覆的那則。
 // LINE 不會把被回覆訊息的內容再送一次，所以沒記到的（超過 6 小時、機器人加入
 // 之前的訊息）就查不到，只能請對方把文字複製給我。
@@ -733,7 +734,7 @@ function rememberMessage(chatId, msg, senderName) {
     list.push({
       id: msg.id,
       type: msg.type,
-      text: (msg.text || '').slice(0, 1000),
+      text: (msg.text || '').slice(0, 4000),
       sender: senderName || '',
       t: Date.now()
     });

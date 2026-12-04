@@ -2870,6 +2870,19 @@ t('208. YouTube /v/ link is recognised and checked', () => {
   assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answered');
 });
 
+t('209. quoted message over 1000 chars keeps its tail (cap is 4000)', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  const long = '這是一則很長的轉發訊息。'.repeat(100) + '關鍵字尾巴';
+  assert(long.length > 1000 && long.length < 4000, 'length: ' + long.length);
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'text', text: long } }));
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '查', quotedMessageId: 'm1' } }));
+  const q = geminiQuestion(e, 1);
+  assert(q.indexOf('關鍵字尾巴') !== -1, 'tail kept in quoted check');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
