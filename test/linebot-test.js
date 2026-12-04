@@ -2797,6 +2797,19 @@ t('202. follow event replies with the usage text', () => {
   eq(geminiCalls(e).length, 0, 'no Gemini call');
 });
 
+t('203. trigger word while awaiting a prompt cancels the wait and checks normally', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '提示詞' }));
+  eq(e.props.get('PANEL_Uowner') && JSON.parse(e.props.get('PANEL_Uowner')).step, 'await_prompt', 'waiting for prompt');
+  e.sb.handleEvent(msgEv({ text: '查 台積電要被美國罰款是真的嗎' }));
+  eq(e.props.has('SYSTEM_PROMPT'), false, 'prompt not overwritten');
+  eq(geminiCalls(e).length, 1, 'message checked normally');
+  assert(replyTexts(e).some(t => t.indexOf('查核答案') !== -1), 'answer sent');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

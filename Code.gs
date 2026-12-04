@@ -1011,6 +1011,12 @@ function handlePanelText(token, text, userId, s) {
   if (!st.step) return false;
 
   if (st.step === 'await_prompt') {
+    // 正在等提示詞時，如果傳來的是查核觸發詞（例如「查 台積電...」），
+    // 那是想查核，不是想改提示詞：取消等待，讓訊息照正常流程查核，不要吃掉它。
+    if (startsWithTrigger(text, s.triggers)) {
+      clearPanelState(userId);
+      return false;
+    }
     setProp('SYSTEM_PROMPT', text);
     clearPanelState(userId);
     replyMessages(token, [{ type: 'text', text: '提示詞已更新。' }, panelFlex(settings())]);
