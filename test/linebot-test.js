@@ -2828,6 +2828,17 @@ t('204. double-tap on a toggle within 10s flips only once', () => {
   eq(e.replies.length, 1, 'panel re-shown once');
 });
 
+t('205. monthly trigger is created by opening the panel, not by a message', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  eq(e.triggers.filter(t => t.getHandlerFunction() === 'monthlyModelCheck').length, 0, 'no trigger from a message');
+  e.sb.handleEvent(msgEv({ text: 'setting' }));
+  eq(e.triggers.filter(t => t.getHandlerFunction() === 'monthlyModelCheck').length, 1, 'panel open creates it');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
