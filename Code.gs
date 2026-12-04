@@ -1657,7 +1657,8 @@ function callGeminiModel(model, key, question, media, s, useTools) {
   if (res.ok) return res;
   // 搜尋工具可能不在免費額度內（Gemini 3.x 免費版不能用 Google 搜尋）：
   // 400 / 403 / 429 都拿掉搜尋再試一次（金鑰錯誤除外，重試也沒用）。
-  // 如果是真的額度用完，無搜尋重試也會失敗，就回傳原本的錯誤。
+  // 重試也失敗時回傳重試的錯誤（最新的才準）：回傳原本的錯誤會把真正的
+  // 429 / 503 / 404 蓋掉，askGemini 就不會換備用模型試。
   // 第一次就沒用搜尋工具時，重試會是一模一樣的請求，所以不重試。
   if (useTools && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid/i.test(res.body)) {
     console.log(res.code + '，改用無搜尋重試');
@@ -1666,7 +1667,7 @@ function callGeminiModel(model, key, question, media, s, useTools) {
       res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
       return res2;
     }
-    return res;
+    return res2;
   }
   // 503 / 5xx / 連不上：Google 那邊暫時太忙，通常幾秒就好。
   // 等 2 秒再試一次同一個模型（只試一次）。

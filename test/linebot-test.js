@@ -2574,6 +2574,39 @@ t('184. 幫我查 strips the longest trigger too', () => {
   assert(q.indexOf('我查') === -1, 'no leftover fragment: ' + q);
 });
 
+t('185. tools 403 then no-tools 429: fallback is tried, quota message shown', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  let n = 0;
+  e.state.gemini = (url) => {
+    n++;
+    if (url.indexOf('gemini-3.8-flash') !== -1) {
+      if (n === 1) return e.resp(403, { error: { code: 403, message: 'search not allowed' } });
+      return e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
+    }
+    return e.resp(200, e.geminiOk('備用模型答案', []));
+  };
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(replyTexts(e)[0].indexOf('備用模型答案') !== -1, 'fallback answer: ' + replyTexts(e)[0]);
+});
+
+t('186. tools 400 then no-tools 404: retired-model message, not a 400 error', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  let n = 0;
+  e.state.gemini = () => {
+    n++;
+    if (n === 1) return e.resp(400, { error: { code: 400, message: 'tools not supported' } });
+    return e.resp(404, { error: { code: 404, message: 'model not found' } });
+  };
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(replyTexts(e)[0].indexOf('退役') !== -1, 'retired msg: ' + replyTexts(e)[0]);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
