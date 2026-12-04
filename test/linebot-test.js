@@ -367,11 +367,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.16', () => {
+t('14. doPost logs Bot version 1.2.17', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.16') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.17') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -909,7 +909,7 @@ t('63. copy card has clipboard action with current value', () => {
   eq(clip.clipboardText, '200', 'current number copied');
   e.sb.handleEvent(postEv({ data: 'panel:triggers' }));
   const flex2 = e.replies[e.replies.length - 1].messages[0];
-  assert(JSON.stringify(flex2).indexOf('查,!fact') !== -1, 'current triggers shown');
+  assert(JSON.stringify(flex2).indexOf('?fact') !== -1, 'current triggers shown');
 });
 
 t('64. toggle IMAGE flips the single property', () => {
@@ -926,13 +926,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.16') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.17') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.16') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.17') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2232,6 +2232,22 @@ t('158. panel number edit sets the search query limit', () => {
   eq(e.props.get('MAX_SEARCH_QUERY_CHARS'), '300', 'property saved');
   const dump = JSON.stringify(e.replies[e.replies.length - 1]);
   assert(dump.indexOf('300 字') !== -1, 'panel shows the new limit');
+});
+
+t('159. ?fact triggers, !fact no longer does', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(groupEv({ text: '?fact 每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(e.replies.length, 1, '?fact triggers a check');
+  const e2 = fresh();
+  e2.props.set('GEMINI_API_KEY', 'k');
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.props.set('OWNER_USER_ID', 'Uowner');
+  e2.sb.handleEvent(groupEv({ text: '!fact 每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(e2.replies.length, 0, '!fact no longer triggers');
+  eq(geminiCalls(e2).length, 0, 'no Gemini call for !fact');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

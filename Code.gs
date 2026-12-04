@@ -15,7 +15,7 @@
  *   WEBHOOK_TOKEN             — 自己訂一串亂碼，LINE webhook URL 後面加 ?token=這串，用來防偽冒
  *   OWNER_USER_ID             — 擁有者的 LINE userId；第一次在 1:1 傳送「設定」的人會自動成為擁有者
  *   SYSTEM_PROMPT             — 查核提示詞（預設見下方 SYSTEM_PROMPT_DEFAULT）
- *   TRIGGERS                  — 手動觸發詞，用逗號分開（預設：!查,!fact,!check,!factcheck,查,查一下,幫我查）
+ *   TRIGGERS                  — 手動觸發詞，用逗號分開（預設：?查,?fact,?check,?factcheck,查,查一下,幫我查）
  *   AUTO_MIN_CHARS            — 自動查核的字數下限（預設 200 字；手動觸發不受限）
  *   MAX_REPLY_CHARS           — 回覆字數上限（預設 5000；LINE 單則訊息上限就是 5000，設滿才不會在來源清單中間被切斷）
  *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 2000 tokens；600 字回答 + 8 條長網址來源約 2100 字，1200 不夠）
@@ -58,7 +58,7 @@
  *   的通知還是會到。
  *
  * === 觸發條件 ===
- *   群組：訊息開頭是手動觸發詞（查 / !fact / !check…），或 @ 提到機器人，
+ *   群組：訊息開頭是手動觸發詞（查 / ?fact / ?check…），或 @ 提到機器人，
  *         或內含網址（YouTube 連結會自動查字幕，其他影片連結不自動觸發），或純文字超過字數下限；
  *         自動查核只對面板裡勾選的人生效，手動觸發任何人都可以用。
  *   1:1 私聊：任何文字都回（方便測試）；有字圖片和影片也可以。
@@ -68,13 +68,13 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.16';
+const SCRIPT_VERSION = '1.2.17';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
 const LINE_API_BASE = 'https://api.line.me/v2/bot/';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
-const TRIGGERS_DEFAULT = ['!查', '!fact', '!check', '!factcheck', '查', '查一下', '幫我查'];
+const TRIGGERS_DEFAULT = ['?查', '?fact', '?check', '?factcheck', '查', '查一下', '幫我查'];
 const PANEL_TRIGGERS = ['設定', 'setting', 'settings']; // 整則訊息只有這幾個字才開面板
 const VIDEO_URL_RE = /youtube\.com|youtu\.be|vimeo\.com|tiktok\.com|facebook\.com\/watch|instagram\.com\/reel/i;
 // 影片大小上限：Gemini 內嵌上傳最多 20MB。LINE 聊天影片大約是 720p、每分鐘 19MB，所以 20MB 大約是 1 分鐘的影片。
@@ -958,7 +958,7 @@ function handlePanelText(token, text, userId, s) {
   if (st.step === 'await_triggers') {
     const list = splitList(text.replace(/，/g, ','));
     if (!list.length) {
-      replyLine(token, '請傳送觸發詞，用逗號分開，例如：查,!fact,幫我查，或傳送「取消」離開。', s);
+      replyLine(token, '請傳送觸發詞，用逗號分開，例如：查,?fact,幫我查，或傳送「取消」離開。', s);
       return true;
     }
     setProp('TRIGGERS', list.join(','));
@@ -1019,7 +1019,7 @@ function handlePostback(ev) {
   }
   if (p[1] === 'triggers') {
     savePanelState(userId, { step: 'await_triggers' });
-    replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,!fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark));
+    replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,?fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark));
     return;
   }
   if (p[1] === 'groups') {
