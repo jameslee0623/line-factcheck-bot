@@ -2551,6 +2551,29 @@ t('182. push fallback truncates a 6000-char answer to 5000 incl. marker', () => 
   assert(e.pushes[0].messages[0].text.endsWith('……'), 'cut marker present');
 });
 
+t('183. 查一下 trigger strips the whole phrase, question has no 一下', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(groupEv({ text: '查一下 台積電要被美國罰款是真的嗎' }));
+  eq(e.replies.length, 1, 'answered');
+  const q = geminiQuestion(e);
+  assert(q.indexOf('台積電要被美國罰款是真的嗎') !== -1, 'question present: ' + q);
+  assert(q.indexOf('一下 台積電') === -1, 'no leftover 一下: ' + q);
+});
+
+t('184. 幫我查 strips the longest trigger too', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(groupEv({ text: '幫我查 每天吃雞蛋會讓膽固醇過高嗎' }));
+  const q = geminiQuestion(e);
+  assert(q.indexOf('每天吃雞蛋會讓膽固醇過高嗎') !== -1, 'question present: ' + q);
+  assert(q.indexOf('我查') === -1, 'no leftover fragment: ' + q);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

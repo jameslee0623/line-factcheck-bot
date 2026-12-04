@@ -925,12 +925,17 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   return text.length >= s.autoMinChars;
 }
 
+// 只去掉開頭一個觸發詞，而且是最長的那個：觸發詞表裡「查」在「查一下」前面，
+// 照表順序去掉會把「查一下」切成「一下」留在問題裡。
 function stripTrigger(text, triggers) {
-  let t = text;
-  triggers.forEach(function (tr) {
-    if (t.toLowerCase().indexOf(tr.toLowerCase()) === 0) t = t.slice(tr.length).trim();
+  const t = text || '';
+  let best = '';
+  (triggers || []).forEach(function (tr) {
+    if (tr && tr.length > best.length && t.toLowerCase().indexOf(tr.toLowerCase()) === 0) best = tr;
   });
-  return t || text;
+  if (!best) return t;
+  const stripped = t.slice(best.length).trim();
+  return stripped || t;
 }
 
 // ---------- 設定面板：文字操作 ----------
