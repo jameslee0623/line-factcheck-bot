@@ -367,11 +367,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.13', () => {
+t('14. doPost logs Bot version 1.2.14', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.13') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.14') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -926,13 +926,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.13') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.14') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.13') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.14') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1123,11 +1123,13 @@ t('81. Exa fails -> falls back to Google Search tool, no crash', () => {
   assert(p.tools && p.tools[0] && p.tools[0].googleSearch, 'falls back to tool');
 });
 
-t('82. question is only a link -> no Exa call', () => {
+t('82. question is only a link -> Exa searches the article text', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', EXA_API_KEY: 'exa-test' });
+  e.state.linkHtml = '<html><body><p>文章內文在這裡，說每天吃大蒜可以治百病。</p></body></html>';
   e.sb.handleEvent(msgEv({ text: 'https://example.com/news/1' }));
-  eq(exaCalls(e).length, 0, 'no Exa call for bare link');
+  eq(exaCalls(e).length, 1, 'bare link searches the article text');
+  assert(JSON.parse(exaCalls(e)[0].opts.payload).query.indexOf('大蒜可以治百病') !== -1, 'query is the article text');
 });
 
 t('83. panel and fallback show Exa status', () => {
@@ -2076,6 +2078,52 @@ t('149. video: read failure falls back to the old no-search check', () => {
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
   eq(e.replies.length, 1, 'answered anyway');
   eq(exaCalls(e).length, 0, 'no search when the read fails');
+});
+
+t('150. bare link: Exa searches the fetched article text', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.linkHtml = '<html><body><p>這篇文章說每天吃大蒜可以治百病，是真的嗎？請查核看看。</p></body></html>';
+  e.state.exa = { results: [
+    { title: '大蒜治百病迷思', url: 'https://example.com/garlic', text: '大蒜不能治百病。' },
+  ] };
+  e.sb.handleEvent(groupEv({ text: 'https://example.com/article' }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  assert(JSON.parse(exaCalls(e)[0].opts.payload).query.indexOf('大蒜可以治百病') !== -1, 'Exa searched the article text');
+  assert(geminiQuestion(e).indexOf('即時搜尋結果') !== -1, 'main question has search results');
+});
+
+t('151. YouTube: Exa searches the transcript, not just the title', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.ytCaptions = { events: [{ segs: [{ utf8: '喝白醋可以降血糖，是真的嗎？' }] }] };
+  e.state.exa = { results: [
+    { title: '白醋降血糖迷思', url: 'https://example.com/vinegar', text: '白醋不能降血糖。' },
+  ] };
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.indexOf('白醋可以降血糖') !== -1, 'Exa searched the transcript: ' + query);
+});
+
+t('152. Exa query is capped at 500 chars', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  const longText = '查 ' + '每天吃大蒜可以治百病是真的嗎？'.repeat(200);
+  e.sb.handleEvent(msgEv({ text: longText }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.length <= 500, 'query capped: ' + query.length);
+  assert(query.length === 500, 'query uses the full 500');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

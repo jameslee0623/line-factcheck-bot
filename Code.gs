@@ -67,7 +67,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.13';
+const SCRIPT_VERSION = '1.2.14';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
@@ -356,13 +356,15 @@ function fetchYouTubeTitle(id) {
 }
 
 // 連結加料：YouTube 抓字幕稿，其他一般連結抓內文，其他影片連結不抓（影片本身下載不到）。
-// 回傳 { extra, searchText }：extra 是要接在問題後面的文字，searchText 是給 Exa 搜尋用的問題（YouTube 用標題）。
-function linkEnrichment(url, s) {
+// 回傳 { extra, searchText }：extra 是要接在問題後面的文字，searchText 是給 Exa 搜尋用的問題。
+// 搜尋問題的規則：訊息本身有話就用訊息（呼叫端傳 searchQuery）；訊息裡只有連結時，
+// 就用讀到的內容——YouTube 用標題加字幕，一般連結用文章內文。
+function linkEnrichment(url, s, messageText) {
   if (!url) return { extra: '', searchText: '' };
   if (isYouTubeUrl(url)) {
     const yt = fetchYouTubeTranscript(url);
     if (!yt) return { extra: '', searchText: '' };
-    if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript, searchText: yt.title || '' };
+    if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript, searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
     let extra = '\n\nYouTube 影片標題：' + yt.title + '（沒有字幕，只能看標題和簡介）';
     if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
     return { extra: extra, searchText: yt.title || '' };
@@ -370,7 +372,10 @@ function linkEnrichment(url, s) {
   if (isVideoUrl(url)) return { extra: '', searchText: '' };
   if (!s.fetchLinkText) return { extra: '', searchText: '' };
   const page = fetchLinkText(url);
-  return { extra: page ? '\n\n連結內文：\n' + page : '', searchText: '' };
+  if (!page) return { extra: '', searchText: '' };
+  // 訊息裡只有連結（去掉連結不到 10 個字），就拿文章內文當搜尋問題
+  const bare = (messageText || '').replace(url, '').trim().length < 10;
+  return { extra: '\n\n連結內文：\n' + page, searchText: bare ? page : '' };
 }
 
 // 每次搜尋拿幾個結果：8 個比 5 個多，模型可以交叉比對；
@@ -585,6 +590,12 @@ function isDenylisted(url) {
 // Exa 即時搜尋（每月 $10 額度，不用信用卡）：把問題拿去搜尋，
 // 回傳結果陣列 [{title, url, content}]，交給 Gemini 判斷。
 // 沒設 EXA_API_KEY、搜尋失敗或沒有結果都回空陣列，機器人就照原本的方式回答。
+// Exa 搜尋問題最多幾個字：官方 OpenAPI（v2.0.0）的 query 欄位只有 minLength 1，
+// 沒有寫 maxLength，所以沒有硬上限；但問句太長會讓搜尋失焦，500 字是夠用的上限，
+// 而且文章開頭 500 字通常就是標題加導言。這裡是唯一會切問句的地方，
+// 所有搜尋問題（訊息、OCR、影片讀文、字幕、文章內文）都經過這裡，保證不超限。
+const SEARCH_QUERY_MAX_CHARS = 500;
+
 function exaSearch(query) {
   const key = prop('EXA_API_KEY', '');
   if (!key || !query) return [];
@@ -593,7 +604,7 @@ function exaSearch(query) {
       method: 'post',
       contentType: 'application/json',
       headers: { 'x-api-key': key },
-      payload: JSON.stringify({ query: query.slice(0, 500), type: 'auto', numResults: SEARCH_MAX_RESULTS, userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
+      payload: JSON.stringify({ query: query.slice(0, SEARCH_QUERY_MAX_CHARS), type: 'auto', numResults: SEARCH_MAX_RESULTS, userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
       muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) {
@@ -790,7 +801,7 @@ function handleEvent(ev) {
         replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
         return;
       }
-      const qLe = linkEnrichment(firstUrl(q), s);
+      const qLe = linkEnrichment(firstUrl(q), s, target.text);
       if (qLe.extra) q = q + qLe.extra;
       const answer = askGemini(q, '', s, qLe.searchText || target.text);
       if (answer) replyLine(token, answer, s);
@@ -814,7 +825,7 @@ function handleEvent(ev) {
       replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
       return;
     }
-    const le = linkEnrichment(linkUrl, s);
+    const le = linkEnrichment(linkUrl, s, question);
     if (le.extra) q = q + le.extra;
     if (le.searchText) searchText = le.searchText;
 
