@@ -382,11 +382,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.22', () => {
+t('14. doPost logs Bot version 1.2.23', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.22') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.23') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -941,13 +941,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.22') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.23') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.22') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.23') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2448,6 +2448,33 @@ t('174. YouTube link with user text, fetch fails: Gemini checks the text, told n
   eq(geminiCalls(e).length, 1, 'Gemini checks the user text');
   const payload = JSON.stringify(geminiCalls(e)[0].opts.payload);
   assert(payload.indexOf('讀取失敗') !== -1, 'Gemini is told the fetch failed');
+});
+
+t('175. oEmbed fails but InnerTube works: title still comes from InnerTube', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.oembedCode = 500;
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answer: ' + replyTexts(e)[0]);
+  const q = geminiQuestion(e);
+  assert(q.indexOf('每天吃大蒜可以治百病') !== -1, 'InnerTube title in question: ' + q);
+});
+
+t('176. oEmbed and InnerTube both work: InnerTube title wins', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  const q = geminiQuestion(e);
+  assert(q.indexOf('每天吃大蒜可以治百病') !== -1, 'InnerTube title in question: ' + q);
+  assert(q.indexOf('oEmbed 標題') === -1, 'oEmbed title not used when InnerTube works: ' + q);
+  assert(e.calls.some(c => c.url.indexOf('oembed') !== -1), 'oEmbed called first for the title');
+  const oi = e.calls.findIndex(c => c.url.indexOf('oembed') !== -1);
+  const yi = e.calls.findIndex(c => c.url.indexOf('youtubei/v1/player') !== -1);
+  assert(oi !== -1 && yi !== -1 && oi < yi, 'oEmbed runs before InnerTube');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

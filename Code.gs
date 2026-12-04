@@ -69,7 +69,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.22';
+const SCRIPT_VERSION = '1.2.23';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -292,6 +292,10 @@ function fetchLinkText(url) {
 function fetchYouTubeTranscript(url) {
   const id = youtubeVideoId(url);
   if (!id) return null;
+  // oEmbed 先拿標題：公開接口，通常不到 1 秒。從機房 IP 連 InnerTube 很慢
+  // （實測 19–38 秒才回，Apps Script 單次上限 60 秒），先把標題拿到手，
+  // 就算 InnerTube 很慢或掛了，至少能按標題查，不會兩手空空。
+  const oembedTitle = fetchYouTubeTitle(id);
   let player = null;
   try {
     const res = UrlFetchApp.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
@@ -309,12 +313,11 @@ function fetchYouTubeTranscript(url) {
     console.log('YouTube InnerTube 失敗: ' + err);
   }
   if (!player) {
-    // InnerTube 抓不到時，用公開的 oEmbed 拿標題，至少能查標題
-    const title = fetchYouTubeTitle(id);
-    return title ? { transcript: '', title: title, description: '' } : null;
+    // InnerTube 抓不到時，只剩 oEmbed 的標題；兩個都沒有才回 null。
+    return oembedTitle ? { transcript: '', title: oembedTitle, description: '' } : null;
   }
   const details = player.videoDetails || {};
-  const title = details.title || '';
+  const title = details.title || oembedTitle;
   const desc = details.shortDescription || '';
   const tracks = ((player.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || [];
   const track = pickCaptionTrack(tracks);
