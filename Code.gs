@@ -69,7 +69,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.20';
+const SCRIPT_VERSION = '1.2.21';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -832,11 +832,12 @@ function handleEvent(ev) {
       replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
       return;
     }
+    // 先顯示查詢中提示：YouTube / 連結抓取可能很慢，提示要先出來，使用者才知道機器人在做事
+    showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const le = linkEnrichment(linkUrl, s, question);
     if (le.extra) q = q + le.extra;
     if (le.searchText) searchText = le.searchText;
 
-    showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const answer = askGemini(q, '', s, searchText);
     if (!answer) return; // 保險用，現在每條路都會回訊息，不應該是 null
     // 不管多慢都試著回（replyToken 60 秒有效；過期了 LINE 會拒絕，replyLine 會記在 log 裡）

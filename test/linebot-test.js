@@ -381,11 +381,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.20', () => {
+t('14. doPost logs Bot version 1.2.21', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.20') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.21') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -940,13 +940,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.20') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.21') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.20') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.21') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2395,6 +2395,30 @@ t('170. loading animation returns 202: no failure log', () => {
   e.sb.handleEvent(msgEv({ text: '每天吃雞蛋會讓膽固醇過高嗎' }));
   eq(e.replies.length, 1, 'answered');
   assert(e.logs.join('\n').indexOf('讀取動畫失敗') === -1, 'no failure log');
+});
+
+t('171. YouTube link check: loading shows before the YouTube fetch', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  eq(e.replies.length, 1, 'answered');
+  eq(e.loading.length, 1, 'loading shown');
+  const li = e.calls.findIndex(c => c.url === LINE_LOADING_URL);
+  const yi = e.calls.findIndex(c => c.url.indexOf('youtubei/v1/player') !== -1);
+  assert(li !== -1 && yi !== -1 && li < yi, 'loading fires before the YouTube fetch');
+});
+
+t('172. YouTube Shorts link: id is read, transcript path runs', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/shorts/dQw4w9WgXcQ' }));
+  eq(e.replies.length, 1, 'answered');
+  assert(e.calls.some(c => c.url.indexOf('youtubei/v1/player') !== -1), 'InnerTube called for Shorts');
+  assert(e.loading.length === 1, 'loading shown');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
