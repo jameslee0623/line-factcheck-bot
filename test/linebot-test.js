@@ -2992,6 +2992,21 @@ t('218. URL with balanced inner parens loses only the extra sentence paren', () 
   assert(calls[0].url === 'https://example.com/a_(b)', 'one paren stripped: ' + calls[0].url);
 });
 
+t('219. six 4000-char messages: oldest dropped, total stays under the cache limit', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  for (let i = 1; i <= 6; i++) {
+    e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm' + i, type: 'text', text: '第' + i + '則' + '長'.repeat(3997) } }));
+  }
+  const list = JSON.parse(e.cache.get('recent_C1') || '[]');
+  eq(list.length, 5, 'oldest dropped, 5 kept');
+  assert(list[0].id === 'm2', 'oldest kept is m2');
+  assert(list[4].id === 'm6', 'newest kept is m6');
+  assert(!e.logs.some(l => l.indexOf('記最近訊息失敗') !== -1), 'no remember failure');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

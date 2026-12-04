@@ -755,6 +755,11 @@ function rememberMessage(chatId, msg, senderName) {
       t: Date.now()
     });
     while (list.length > 20) list.shift();
+    // cache 一格最多 100KB：20 則 × 4000 字全是中文會超，超了整格寫不進去、
+    // 最近訊息全記不到。總字數超過 20000 就從最舊的開始丟（單則最多 4000 字不變）。
+    let total = 0;
+    list.forEach(function (m) { total += (m.text || '').length; });
+    while (list.length > 1 && total > 20000) { total -= (list[0].text || '').length; list.shift(); }
     cache.put(key, JSON.stringify(list), 21600);
   } catch (err) {
     console.log('記最近訊息失敗: ' + err);
