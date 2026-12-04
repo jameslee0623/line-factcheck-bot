@@ -2279,7 +2279,7 @@ t('160. 1:1 check shows the free loading animation, no push', () => {
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.sb.handleEvent(msgEv({ text: '每天吃雞蛋會讓膽固醇過高嗎' }));
   eq(e.replies.length, 1, 'answered');
-  eq(e.loading.length, 1, 'loading shown once');
+  eq(e.loading.length, 2, 'loading shown, then re-shown before Gemini');
   eq(e.loading[0].chatId, 'Uowner', 'loading to the user');
   eq(e.loading[0].loadingSeconds, 60, 'loading for 60 seconds');
   eq(e.pushes.length, 0, 'no push in 1:1');
@@ -2305,9 +2305,10 @@ t('162. group check with the switch on: pushes 查詢中, no loading', () => {
   e.sb.handleEvent(groupEv({ text: '?fact 每天吃雞蛋會讓膽固醇過高嗎' }));
   eq(e.replies.length, 1, 'answered');
   eq(e.loading.length, 0, 'loading does not work in groups');
-  eq(e.pushes.length, 1, 'one push');
+  eq(e.pushes.length, 2, 'push shown, then re-shown before Gemini');
   eq(e.pushes[0].to, 'C1', 'pushed to the group');
   eq(e.pushes[0].messages[0].text, '查詢中... 請稍候', 'push says checking');
+  eq(e.pushes[1].messages[0].text, '查詢中... 請稍候', 're-show says checking too');
 });
 
 t('163. panel toggle flips the group checking switch', () => {
@@ -2413,7 +2414,7 @@ t('171. YouTube link check: loading shows before the YouTube fetch', () => {
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
   eq(e.replies.length, 1, 'answered');
-  eq(e.loading.length, 1, 'loading shown');
+  eq(e.loading.length, 2, 'loading shown, then re-shown before Gemini');
   const li = e.calls.findIndex(c => c.url === LINE_LOADING_URL);
   const yi = e.calls.findIndex(c => c.url.indexOf('youtubei/v1/player') !== -1);
   assert(li !== -1 && yi !== -1 && li < yi, 'loading fires before the YouTube fetch');
@@ -2427,7 +2428,7 @@ t('172. YouTube Shorts link: id is read, transcript path runs', () => {
   e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/shorts/dQw4w9WgXcQ' }));
   eq(e.replies.length, 1, 'answered');
   assert(e.calls.some(c => c.url.indexOf('youtubei/v1/player') !== -1), 'InnerTube called for Shorts');
-  assert(e.loading.length === 1, 'loading shown');
+  assert(e.loading.length === 2, 'loading shown, then re-shown');
 });
 
 t('173. bare YouTube link, fetch fails: says cannot read it, no Gemini call', () => {
@@ -2915,6 +2916,17 @@ t('212. monthly check picks an unknown model: warning about missing limits', () 
   e.sb.monthlyModelCheck();
   eq(e.props.get('GEMINI_MODEL'), 'gemini-9-flash', 'switched to the new model');
   assert(e.logs.some(l => l.indexOf('不在免費額度表') !== -1), 'warning logged: ' + e.logs.join(' / '));
+});
+
+t('213. checking indicator is re-shown before the Gemini call (direct text)', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '查這個說法' }));
+  eq(e.loading.length, 2, 'loading called twice: ' + e.loading.length);
+  assert(e.loading[0].loadingSeconds === 60, '60s each');
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answered');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

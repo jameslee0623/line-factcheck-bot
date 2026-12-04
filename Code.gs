@@ -899,6 +899,9 @@ function handleEvent(ev) {
     if (le.extra) q = q + le.extra;
     if (le.searchText) searchText = le.searchText;
 
+    // 連結讀完後還要等 Gemini 回答（有搜尋、可能重試），把提示再叫一次，
+    // 免得 1:1 的讀取動畫或群組的「查詢中」在連結讀取時就消失。
+    showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const answer = askGemini(q, '', s, searchText);
     if (!answer) return; // 保險用，現在每條路都會回訊息，不應該是 null
     // 不管多慢都試著回（replyToken 建議 1 分鐘內用，超過不保證成功；過期了 LINE 會拒絕，replyLine 會記在 log 裡）
