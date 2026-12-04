@@ -2683,6 +2683,40 @@ t('192. video download fails: error message falls back to push when the reply fa
   assert(e.pushes[0].messages[0].text.indexOf('下載失敗') !== -1, 'push carries the error: ' + e.pushes[0].messages[0].text);
 });
 
+t('193. same event delivered twice: second is absorbed, one reply only', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  const ev = groupEv({ text: '查 x' });
+  e.sb.handleEvent(ev);
+  e.sb.handleEvent(ev);
+  eq(e.replies.length, 1, 'redelivery absorbed');
+  eq(e.cache.get('evt:' + ev.replyToken), 'done', 'marker is done after reply');
+});
+
+t('194. stale processing marker (over 6 min): event is re-processed', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.cache.set('evt:tokStale', 'processing:' + (Date.now() - 400000));
+  const ev = { type: 'message', replyToken: 'tokStale', source: { type: 'group', groupId: 'C1', userId: 'U1' }, message: { type: 'text', text: '查 x' } };
+  e.sb.handleEvent(ev);
+  eq(e.replies.length, 1, 'stale marker re-processed');
+});
+
+t('195. fresh processing marker (under 6 min): redelivery absorbed', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.cache.set('evt:tokFresh', 'processing:' + Date.now());
+  const ev = { type: 'message', replyToken: 'tokFresh', source: { type: 'group', groupId: 'C1', userId: 'U1' }, message: { type: 'text', text: '查 x' } };
+  e.sb.handleEvent(ev);
+  eq(e.replies.length, 0, 'live processing absorbed');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

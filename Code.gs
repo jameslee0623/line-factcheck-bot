@@ -754,10 +754,19 @@ function handleEvent(ev) {
   if (!ev || !ev.replyToken) return;
   const token = ev.replyToken;
 
-  // 去重：LINE 沒收到 200 會重送，同一 replyToken 只處理一次
+  // 去重：LINE 沒收到 200 會重送，同一 replyToken 只處理一次。
+  // 兩段式標記：開始寫 'processing:<開始時間>'，回覆成功後改寫 'done'。
+  // 重送時：'done' 直接跳過；'processing' 未滿 6 分鐘也跳過（上一次還在跑）；
+  // 超過 6 分鐘表示上一次執行被砍了（Apps Script 上限 6 分鐘），重跑一次。
   const cache = CacheService.getScriptCache();
-  if (cache.get('evt:' + token)) return;
-  cache.put('evt:' + token, '1', 600);
+  const evtKey = 'evt:' + token;
+  const evtMark = cache.get(evtKey) || '';
+  if (evtMark === 'done') return;
+  if (evtMark.indexOf('processing:') === 0) {
+    const started = parseInt(evtMark.slice('processing:'.length), 10) || 0;
+    if (Date.now() - started < 360000) return;
+  }
+  cache.put(evtKey, 'processing:' + Date.now(), 600);
 
   // 按鈕（postback）事件：設定面板的操作
   if (ev.type === 'postback') {
@@ -1886,12 +1895,12 @@ function checkVideo(token, messageId, pushTo, s) {
     if (dl.reason === 'tooBig') errMsg = '影片太大（超過 20MB，大約 1 分鐘的 720p 影片），無法查核。';
     else if (dl.reason === 'preparing') errMsg = '影片還在準備中，請等一下再傳一次。';
     else errMsg = '影片下載失敗，請再傳一次。';
-    if (!replyLine(token, errMsg, s) && pushTo) pushLine(pushTo, errMsg);
+    if (!replyLine(token, errMsg, s) && pushTo) { if (pushLine(pushTo, errMsg)) markEventDone(token); }
     return;
   }
   const answer = askGemini('請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
   if (!answer) return;
-  if (!replyLine(token, answer, s) && pushTo) pushLine(pushTo, answer);
+  if (!replyLine(token, answer, s) && pushTo) { if (pushLine(pushTo, answer)) markEventDone(token); }
 }
 
 function replyMessages(replyToken, messages) {
@@ -1916,6 +1925,7 @@ function replyMessages(replyToken, messages) {
       console.log('LINE reply 失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
       return false;
     }
+    markEventDone(replyToken);
     return true;
   } catch (err) {
     console.log('LINE reply 連線失敗: ' + err);
@@ -1932,6 +1942,12 @@ function truncateForLine(text, s) {
   if (t.length <= max) return t;
   if (max <= 2) return t.slice(0, max);
   return t.slice(0, max - 2) + '……';
+}
+
+// 這則事件已經送出回覆了：去重標記改寫成 'done'，LINE 重送直接跳過。
+function markEventDone(token) {
+  if (!token) return;
+  try { CacheService.getScriptCache().put('evt:' + token, 'done', 600); } catch (e) {}
 }
 
 function replyLine(replyToken, text, s) {
