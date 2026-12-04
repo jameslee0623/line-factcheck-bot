@@ -2839,6 +2839,17 @@ t('205. monthly trigger is created by opening the panel, not by a message', () =
   eq(e.triggers.filter(t => t.getHandlerFunction() === 'monthlyModelCheck').length, 1, 'panel open creates it');
 });
 
+t('206. usage text does not promise model changes (panel cannot change models)', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: 'help' }));
+  eq(e.replies.length, 1, 'usage shown');
+  assert(replyTexts(e)[0].indexOf('改模型') === -1, 'no model promise: ' + replyTexts(e)[0]);
+  assert(replyTexts(e)[0].indexOf('改提示詞') !== -1, 'prompt editing mentioned');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
