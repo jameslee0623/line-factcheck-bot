@@ -69,7 +69,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.21';
+const SCRIPT_VERSION = '1.2.22';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -368,7 +368,15 @@ function linkEnrichment(url, s, messageText) {
   if (!url) return { extra: '', searchText: '' };
   if (isYouTubeUrl(url)) {
     const yt = fetchYouTubeTranscript(url);
-    if (!yt) return { extra: '', searchText: '' };
+    if (!yt) {
+      // 讀取失敗：標題和字幕都沒有。不能讓模型猜「影片沒有字幕」——
+      // 讀不到和沒有字幕是兩回事。訊息只有連結時，呼叫端直接回「讀不到」；
+      // 有使用者文字時，把失敗寫進 extra，讓模型只查核文字，不要猜影片內容。
+      // 這裡的 bare 用「去掉連結後完全沒字」來算：中文問句很短（「這個說法是真的嗎」才 8 個字），不能用 10 字門檻。
+      const bare = (messageText || '').replace(url, '').trim().length === 0;
+      if (bare) return { extra: '', searchText: '', failed: true };
+      return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片有沒有字幕或說了什麼。）', searchText: '' };
+    }
     if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript, searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
     let extra = '\n\nYouTube 影片標題：' + yt.title + '（沒有字幕，只能看標題和簡介）';
     if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
@@ -809,6 +817,10 @@ function handleEvent(ev) {
         return;
       }
       const qLe = linkEnrichment(firstUrl(q), s, target.text);
+      if (qLe.failed) {
+        replyLine(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s);
+        return;
+      }
       if (qLe.extra) q = q + qLe.extra;
       const answer = askGemini(q, '', s, qLe.searchText || target.text);
       if (answer) replyLine(token, answer, s);
@@ -835,12 +847,16 @@ function handleEvent(ev) {
     // 先顯示查詢中提示：YouTube / 連結抓取可能很慢，提示要先出來，使用者才知道機器人在做事
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const le = linkEnrichment(linkUrl, s, question);
+    if (le.failed) {
+      replyLine(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s);
+      return;
+    }
     if (le.extra) q = q + le.extra;
     if (le.searchText) searchText = le.searchText;
 
     const answer = askGemini(q, '', s, searchText);
     if (!answer) return; // 保險用，現在每條路都會回訊息，不應該是 null
-    // 不管多慢都試著回（replyToken 60 秒有效；過期了 LINE 會拒絕，replyLine 會記在 log 裡）
+    // 不管多慢都試著回（replyToken 建議 1 分鐘內用，超過不保證成功；過期了 LINE 會拒絕，replyLine 會記在 log 裡）
     replyLine(token, answer, s);
     return;
   }
@@ -1636,7 +1652,7 @@ function callGeminiModel(model, key, question, media, s, useTools) {
     return res;
   }
   // 503 / 5xx / 連不上：Google 那邊暫時太忙，通常幾秒就好。
-  // 等 2 秒再試一次同一個模型（只試一次；就算兩個模型都等，整個流程還是遠在 LINE 60 秒回覆期限內）。
+  // 等 2 秒再試一次同一個模型（只試一次）。
   // 429 不在這裡等——那是額度問題，等 2 秒沒用，換備用模型才是正解。
   if (res.code === 0 || res.code >= 500) {
     console.log(res.code + '，等 2 秒再試一次');
@@ -1789,7 +1805,7 @@ function downloadLineVideo(messageId) {
 }
 
 // 影片查核共用流程：下載 → 太大 / 準備中 / 失敗各回一句話 → 交給 Gemini → 回覆。
-// 回覆失敗（例如整個流程超過 60 秒，replyToken 過期）就改用推送，答案才不會不見。
+// 回覆失敗（例如 replyToken 過期，LINE 拒絕）就改用推送，答案才不會不見。
 function checkVideo(token, messageId, pushTo, s) {
   const dl = downloadLineVideo(messageId);
   if (!dl.ok) {

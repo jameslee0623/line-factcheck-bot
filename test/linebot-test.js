@@ -172,6 +172,7 @@ function fresh() {
           return resp(200, state.ytCaptions || { events: [] });
         }
         if (url.indexOf('oembed') !== -1) {
+          if (state.oembedCode && state.oembedCode !== 200) return resp(state.oembedCode, 'err');
           return resp(200, { title: state.oembedTitle || 'oEmbed 標題' });
         }
         // anything else: link fetch
@@ -381,11 +382,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.21', () => {
+t('14. doPost logs Bot version 1.2.22', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.21') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.22') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -940,13 +941,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.21') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.22') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.21') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.22') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2419,6 +2420,34 @@ t('172. YouTube Shorts link: id is read, transcript path runs', () => {
   eq(e.replies.length, 1, 'answered');
   assert(e.calls.some(c => c.url.indexOf('youtubei/v1/player') !== -1), 'InnerTube called for Shorts');
   assert(e.loading.length === 1, 'loading shown');
+});
+
+t('173. bare YouTube link, fetch fails: says cannot read it, no Gemini call', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.ytPlayerCode = 500;
+  e.state.oembedCode = 500;
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  eq(e.replies.length, 1, 'one reply');
+  assert(replyTexts(e)[0].indexOf('讀不到標題和字幕') !== -1, 'says it cannot read it');
+  eq(geminiCalls(e).length, 0, 'no guessing, no Gemini call');
+  eq(e.loading.length, 1, 'loading still shown');
+});
+
+t('174. YouTube link with user text, fetch fails: Gemini checks the text, told not to guess', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.ytPlayerCode = 500;
+  e.state.oembedCode = 500;
+  e.sb.handleEvent(msgEv({ text: '這個說法是真的嗎 https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  eq(e.replies.length, 1, 'answered');
+  eq(geminiCalls(e).length, 1, 'Gemini checks the user text');
+  const payload = JSON.stringify(geminiCalls(e)[0].opts.payload);
+  assert(payload.indexOf('讀取失敗') !== -1, 'Gemini is told the fetch failed');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
