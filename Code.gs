@@ -67,7 +67,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.11';
+const SCRIPT_VERSION = '1.2.12';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
@@ -1446,6 +1446,17 @@ function attachSources(text, items) {
   return stripModelSources(text) + '\n\n資料來源：\n' + formatSourceList(items);
 }
 
+// 圖片先讀字：用備用模型（Lite，500 次/天）把圖片裡的文字寫出來，
+// 再拿那段文字去即時搜尋。讀不到或失敗就回 ''，查核照舊走（沒有搜尋）。
+function ocrImage(imageB64, s) {
+  const key = prop('GEMINI_API_KEY', '');
+  if (!key) return '';
+  const model = s.fallback || s.model;
+  const res = callGeminiModel(model, key, '請把這張圖片裡的所有文字完整寫出來。如果圖片裡沒有文字，就簡單描述圖片在說什麼。只要寫文字和描述，不要加任何判斷或查核。', { mimeType: 'image/jpeg', data: imageB64 }, s, false);
+  if (!res.ok) return '';
+  return (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
+}
+
 function askGemini(question, media, s, searchQuery) {
   s = s || settings();
   const primary = s.model;
@@ -1456,34 +1467,38 @@ function askGemini(question, media, s, searchQuery) {
     return '查核服務還沒設定好，請管理員檢查設定。';
   }
 
-  // Exa 即時搜尋：有設定 key 且不是圖片時，先把問題（去掉連結）拿去搜尋，
-  // 再把結果交給 Gemini。搜尋成功就不用 Google 搜尋工具（免費版 3.x 不能用，會直接 429）。
+  // Exa 即時搜尋：文字問題直接拿問題去搜；圖片先用備用模型讀出圖裡的文字，
+  // 再拿那段文字去搜。影片不搜（讀一幀看不到說了什麼）。
+  // 搜尋成功就不用 Google 搜尋工具（免費版 3.x 不能用，會直接 429）。
   // 結果編號 1、2、3… 和回答裡的 [1]、[2] 對上，機器人最後自己附來源清單。
   let q = question;
   let searched = false;
   let searchItems = [];
-  if (!media && searchQuery && s.exa) {
-    const queryText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
-    if (queryText.length >= 10) {
-      searchItems = exaSearch(queryText);
-      // 訊息沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
-      // 訊息裡的連結本身不受影響——那是要查核的對象，不是來源。
-      if (!isChinaTopic(question)) {
-        const before = searchItems.length;
-        searchItems = searchItems.filter(function (r) { return !isBlockedSource(r.url); });
-        if (searchItems.length < before) console.log('已過濾 ' + (before - searchItems.length) + ' 則 .cn / 官媒來源');
-      }
-      // 不可靠來源名單：任何問題都去掉，沒有例外。
-      const beforeDeny = searchItems.length;
-      searchItems = searchItems.filter(function (r) { return !isDenylisted(r.url); });
-      if (searchItems.length < beforeDeny) console.log('已過濾 ' + (beforeDeny - searchItems.length) + ' 則不可靠來源');
-      if (searchItems.length) {
-        const lines = searchItems.map(function (r, i) {
-          return (i + 1) + '. ' + tierLabel(sourceTier(r.url)) + ' ' + r.title + '\n' + r.url + '\n' + r.content;
-        });
-        q = question + '\n\n即時搜尋結果（請根據這些來源判斷，內文用 [1]、[2] 這種編號標來源；不要自己寫「資料來源：」清單，機器人會附）：\n' + lines.join('\n\n');
-        searched = true;
-      }
+  let queryText = '';
+  if (media && (media.mimeType || '').indexOf('image/') === 0 && s.exa) {
+    queryText = ocrImage(media.data, s);
+  } else if (!media && searchQuery && s.exa) {
+    queryText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  if (queryText.length >= 10) {
+    searchItems = exaSearch(queryText);
+    // 沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
+    // 訊息裡的連結本身不受影響——那是要查核的對象，不是來源。
+    if (!isChinaTopic(queryText)) {
+      const before = searchItems.length;
+      searchItems = searchItems.filter(function (r) { return !isBlockedSource(r.url); });
+      if (searchItems.length < before) console.log('已過濾 ' + (before - searchItems.length) + ' 則 .cn / 官媒來源');
+    }
+    // 不可靠來源名單：任何問題都去掉，沒有例外。
+    const beforeDeny = searchItems.length;
+    searchItems = searchItems.filter(function (r) { return !isDenylisted(r.url); });
+    if (searchItems.length < beforeDeny) console.log('已過濾 ' + (beforeDeny - searchItems.length) + ' 則不可靠來源');
+    if (searchItems.length) {
+      const lines = searchItems.map(function (r, i) {
+        return (i + 1) + '. ' + tierLabel(sourceTier(r.url)) + ' ' + r.title + '\n' + r.url + '\n' + r.content;
+      });
+      q = question + '\n\n即時搜尋結果（請根據這些來源判斷，內文用 [1]、[2] 這種編號標來源；不要自己寫「資料來源：」清單，機器人會附）：\n' + lines.join('\n\n');
+      searched = true;
     }
   }
 
