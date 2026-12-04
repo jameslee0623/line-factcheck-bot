@@ -69,7 +69,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.19';
+const SCRIPT_VERSION = '1.2.20';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -1386,13 +1386,17 @@ function showChecking(chatId, isGroup, s) {
   if (!token || !chatId) return;
   try {
     if (!isGroup) {
-      UrlFetchApp.fetch(LINE_LOADING_URL, {
+      const res = UrlFetchApp.fetch(LINE_LOADING_URL, {
         method: 'post',
         contentType: 'application/json',
         headers: { Authorization: 'Bearer ' + token },
         payload: JSON.stringify({ chatId: chatId, loadingSeconds: 60 }),
         muteHttpExceptions: true
       });
+      // LINE 成功回 202；失敗只寫進 log，不擋查核（之前連失敗都不記，查不出原因）
+      if (res.getResponseCode() !== 200 && res.getResponseCode() !== 202) {
+        console.log('讀取動畫失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
+      }
       return;
     }
     if (s.showChecking) pushLine(chatId, '查詢中... 請稍候');

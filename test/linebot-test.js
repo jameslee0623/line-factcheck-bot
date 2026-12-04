@@ -116,7 +116,7 @@ function fresh() {
         }
         if (url === LINE_LOADING_URL) {
           loading.push(JSON.parse(opts.payload));
-          return resp(200, '{}');
+          return resp(state.loadingCode || 200, '{}');
         }
         if (url.indexOf('/message/quota/consumption') !== -1) {
           if (state.quotaCode && state.quotaCode !== 200) return resp(state.quotaCode, 'err');
@@ -381,11 +381,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.19', () => {
+t('14. doPost logs Bot version 1.2.20', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.19') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.20') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -940,13 +940,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.19') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.20') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.19') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.20') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2373,6 +2373,28 @@ t('168. panel shows 無上限 on an unlimited plan', () => {
   e.sb.handleEvent(msgEv({ text: '設定' }));
   const dump = JSON.stringify(e.replies[0]);
   assert(dump.indexOf('1234 則（無上限）') !== -1, 'unlimited shown');
+});
+
+t('169. loading animation fails: logged, check still answers', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.loadingCode = 400;
+  e.sb.handleEvent(msgEv({ text: '每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(e.replies.length, 1, 'answered anyway');
+  assert(e.logs.join('\n').indexOf('讀取動畫失敗 400') !== -1, 'failure logged');
+});
+
+t('170. loading animation returns 202: no failure log', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.loadingCode = 202;
+  e.sb.handleEvent(msgEv({ text: '每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(e.replies.length, 1, 'answered');
+  assert(e.logs.join('\n').indexOf('讀取動畫失敗') === -1, 'no failure log');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
