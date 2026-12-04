@@ -2929,6 +2929,18 @@ t('213. checking indicator is re-shown before the Gemini call (direct text)', ()
   assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answered');
 });
 
+t('214. unexpected error inside handleEvent: logs and replies 出錯了 instead of silence', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.CacheService.getScriptCache = () => { throw new Error('cache down'); };
+  e.sb.handleEvent(msgEv({ text: '查這個說法' }));
+  eq(e.replies.length, 1, 'one error reply');
+  assert(replyTexts(e)[0].indexOf('查核服務出錯了') !== -1, 'error text: ' + replyTexts(e)[0]);
+  assert(e.logs.some(l => l.indexOf('handleEvent 失敗') !== -1), 'failure logged');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

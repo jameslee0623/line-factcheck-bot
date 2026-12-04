@@ -758,8 +758,23 @@ function findRecentMessage(chatId, messageId) {
   return null;
 }
 
-// ---------- 事件處理 ----------
+// 兜底：handleEventInner 裡任何沒預料的錯都不該讓整則訊息無聲消失；
+// 記 log 並盡力回一則「出錯了」，使用者才知道要晚點再試。
+// （LINE 重送導致的 replyToken 重複會被 replyLine 拒絕，那是無害的。）
 function handleEvent(ev) {
+  try {
+    handleEventInner(ev);
+  } catch (e) {
+    console.log('handleEvent 失敗: ' + e);
+    try {
+      if (ev && ev.replyToken) replyLine(ev.replyToken, '查核服務出錯了，晚點再試。', settings());
+    } catch (e2) {
+      console.log('出錯回覆也失敗: ' + e2);
+    }
+  }
+}
+
+function handleEventInner(ev) {
   if (!ev || !ev.replyToken) return;
   const token = ev.replyToken;
 
