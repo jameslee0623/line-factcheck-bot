@@ -8,6 +8,7 @@ const vm = require('vm');
 const CODE = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
+const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 
 let passed = 0, failed = 0;
@@ -34,6 +35,7 @@ function fresh() {
   const calls = [];   // every UrlFetchApp.fetch call {url, opts}
   const replies = []; // payloads sent to LINE reply endpoint
   const pushes = [];  // payloads sent to LINE push endpoint
+  const loading = []; // payloads sent to LINE loading animation endpoint
   const logs = [];
   const sleeps = [];  // Utilities.sleep calls (ms)
   const state = {
@@ -112,6 +114,10 @@ function fresh() {
           pushes.push(JSON.parse(opts.payload));
           return resp(state.pushCode || 200, '{}');
         }
+        if (url === LINE_LOADING_URL) {
+          loading.push(JSON.parse(opts.payload));
+          return resp(200, '{}');
+        }
         if (url.indexOf('/message/') !== -1 && url.endsWith('/content/transcoding')) {
           return resp(200, { status: state.transcodeStatus || 'succeeded' });
         }
@@ -188,7 +194,7 @@ function fresh() {
   };
   vm.createContext(sandbox);
   vm.runInContext(CODE, sandbox);
-  return { sb: sandbox, props, cache, triggers, calls, replies, pushes, logs, sleeps, state, geminiOk, resp };
+  return { sb: sandbox, props, cache, triggers, calls, replies, pushes, loading, logs, sleeps, state, geminiOk, resp };
 }
 
 function setProps(env, obj) {
@@ -367,11 +373,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.17', () => {
+t('14. doPost logs Bot version 1.2.18', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.17') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.18') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -926,13 +932,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.17') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.18') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.17') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.18') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2248,6 +2254,80 @@ t('159. ?fact triggers, !fact no longer does', () => {
   e2.sb.handleEvent(groupEv({ text: '!fact 每天吃雞蛋會讓膽固醇過高嗎' }));
   eq(e2.replies.length, 0, '!fact no longer triggers');
   eq(geminiCalls(e2).length, 0, 'no Gemini call for !fact');
+});
+
+t('160. 1:1 check shows the free loading animation, no push', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(e.replies.length, 1, 'answered');
+  eq(e.loading.length, 1, 'loading shown once');
+  eq(e.loading[0].chatId, 'Uowner', 'loading to the user');
+  eq(e.loading[0].loadingSeconds, 60, 'loading for 60 seconds');
+  eq(e.pushes.length, 0, 'no push in 1:1');
+});
+
+t('161. group check with the switch off: no loading, no push', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(groupEv({ text: '?fact 每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(e.replies.length, 1, 'answered');
+  eq(e.loading.length, 0, 'loading does not work in groups');
+  eq(e.pushes.length, 0, 'no push when the switch is off');
+});
+
+t('162. group check with the switch on: pushes 查詢中, no loading', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('SHOW_CHECKING', '1');
+  e.sb.handleEvent(groupEv({ text: '?fact 每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(e.replies.length, 1, 'answered');
+  eq(e.loading.length, 0, 'loading does not work in groups');
+  eq(e.pushes.length, 1, 'one push');
+  eq(e.pushes[0].to, 'C1', 'pushed to the group');
+  eq(e.pushes[0].messages[0].text, '查詢中... 請稍候', 'push says checking');
+});
+
+t('163. panel toggle flips the group checking switch', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:SHOW_CHECKING' }));
+  eq(e.props.get('SHOW_CHECKING'), '1', 'switch on');
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('群組查詢中提示') !== -1, 'panel row present');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:SHOW_CHECKING' }));
+  eq(e.props.get('SHOW_CHECKING'), '0', 'switch off again');
+});
+
+t('164. 1:1 video check shows the loading animation', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.replies.length, 1, 'answered');
+  eq(e.loading.length, 1, 'loading shown for video');
+  eq(e.pushes.length, 0, 'no push in 1:1');
+});
+
+t('165. group image check with the switch on pushes 查詢中', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('SHOW_CHECKING', '1');
+  e.sb.handleEvent(groupEv({ message: { type: 'image', id: 'mid1' } }));
+  eq(e.replies.length, 1, 'answered');
+  eq(e.pushes.length, 1, 'one push');
+  eq(e.pushes[0].messages[0].text, '查詢中... 請稍候', 'push says checking');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

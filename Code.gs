@@ -25,6 +25,7 @@
  *   VIDEO                     — 1=影片檔案查核（1:1 和群組用同一個開關），0=不查（預設 1）；影片連結只查 YouTube
  *   EXA_API_KEY               — Exa 免費搜尋金鑰（exa.ai 申請，每月 $10 額度不用信用卡）；沒設就照原本方式回答
  *   EXA                        — 1=即時搜尋開，0=關（預設 1；沒設 EXA_API_KEY 時就算開也不會搜尋）
+ *   SHOW_CHECKING              — 1=群組查核前推「查詢中... 請稍候」（推播按成員數計額度，預設 0）；1:1 一律顯示免費讀取動畫，不用開關
  *   DENY_<n>                  — 不可靠來源名單（機器人自己寫，每格 9KB 上限所以切成多格）
  *   DENY_COUNT                — 名單有幾格（機器人自己寫）
  *   LISTS_UPDATED             — 名單最後更新日期（機器人自己寫）
@@ -68,9 +69,10 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.17';
+const SCRIPT_VERSION = '1.2.18';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
+const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
 const LINE_API_BASE = 'https://api.line.me/v2/bot/';
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
@@ -152,6 +154,7 @@ function settings() {
     image: prop('IMAGE', '1') !== '0',
     video: prop('VIDEO', '1') !== '0',
     exa: prop('EXA', '1') !== '0' && prop('EXA_API_KEY', '') !== '',
+    showChecking: prop('SHOW_CHECKING', '0') === '1',
     dark: prop('DARK_BG', '1') === '1',
     listsUpdated: prop('LISTS_UPDATED', ''),
     ownerId: prop('OWNER_USER_ID', '')
@@ -782,6 +785,7 @@ function handleEvent(ev) {
         replyLine(token, '找不到被回覆的那則訊息（只記得最近 6 小時的文字、圖片和影片），請把文字複製給我。', s);
         return;
       }
+      showChecking(isGroup ? groupId : src.userId, isGroup, s);
       if (target.type === 'image') {
         const imageB64 = downloadLineImage(target.id);
         if (!imageB64) {
@@ -832,6 +836,7 @@ function handleEvent(ev) {
     if (le.extra) q = q + le.extra;
     if (le.searchText) searchText = le.searchText;
 
+    showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const answer = askGemini(q, '', s, searchText);
     if (!answer) return; // 保險用，現在每條路都會回訊息，不應該是 null
     // 不管多慢都試著回（replyToken 60 秒有效；過期了 LINE 會拒絕，replyLine 會記在 log 裡）
@@ -843,6 +848,7 @@ function handleEvent(ev) {
     // 有字圖片：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
     if (!s.image) return;
     if (isGroup && !isAllowed(groupId, src.userId)) return;
+    showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const imageB64 = downloadLineImage(msg.id);
     if (!imageB64) {
       replyLine(token, '圖片下載失敗，請再傳一次。', s);
@@ -857,6 +863,7 @@ function handleEvent(ev) {
     // 影片檔案：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
     if (!s.video) return;
     if (isGroup && !isAllowed(groupId, src.userId)) return;
+    showChecking(isGroup ? groupId : src.userId, isGroup, s);
     checkVideo(token, msg.id, isGroup ? groupId : src.userId, s);
     return;
   }
@@ -993,8 +1000,8 @@ function handlePostback(ev) {
   }
   if (p[1] === 'toggle') {
     const key = p[2];
-    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO') return;
-    const dflt = '1';
+    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO' && key !== 'SHOW_CHECKING') return;
+    const dflt = key === 'SHOW_CHECKING' ? '0' : '1';
     setProp(key, prop(key, dflt) === '1' ? '0' : '1');
     replyFlex(token, panelFlex(settings()));
     return;
@@ -1131,6 +1138,7 @@ function panelFlex(s) {
       flexRow('有字圖片', s.image ? '開' : '關', flexBtn('切換', 'panel:toggle:IMAGE'), s.dark),
       flexRow('影片檔案', s.video ? '開' : '關', flexBtn('切換', 'panel:toggle:VIDEO'), s.dark),
       flexRow('影片連結', '只有 YouTube', null, s.dark),
+      flexRow('群組查詢中提示', s.showChecking ? '開' : '關', flexBtn('切換', 'panel:toggle:SHOW_CHECKING'), s.dark),
       flexRow('手動觸發', s.triggers.join(' / '), flexBtn('更改', 'panel:triggers'), s.dark)
     ], s.dark),
     flexSep(),
@@ -1364,6 +1372,30 @@ function pushLine(userId, text) {
   } catch (err) {
     console.log('LINE push 連線失敗: ' + err);
     return false;
+  }
+}
+
+// 查核開始的提示：1:1 用 LINE 免費的讀取動畫（不花額度，回答一到就消失，
+// 最多 60 秒；只有對方正在看聊天室才看得到）；群組不支援讀取動畫，
+// 開關開了就推一則「查詢中... 請稍候」（推播按成員數計額度）。
+// 提示失敗絕不擋住查核。
+function showChecking(chatId, isGroup, s) {
+  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (!token || !chatId) return;
+  try {
+    if (!isGroup) {
+      UrlFetchApp.fetch(LINE_LOADING_URL, {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + token },
+        payload: JSON.stringify({ chatId: chatId, loadingSeconds: 60 }),
+        muteHttpExceptions: true
+      });
+      return;
+    }
+    if (s.showChecking) pushLine(chatId, '查詢中... 請稍候');
+  } catch (err) {
+    console.log('查詢中提示失敗: ' + err);
   }
 }
 
@@ -1792,6 +1824,7 @@ function replyFlex(replyToken, flex) {
     '有字圖片：' + (s.image ? '開' : '關'),
     '影片檔案：' + (s.video ? '開' : '關'),
     '影片連結：只有 YouTube',
+    '群組查詢中提示：' + (s.showChecking ? '開' : '關'),
     '回覆上限：' + s.maxReplyChars + ' 字',
     '版本：' + SCRIPT_VERSION,
     '每月檢查：' + (triggerExists() ? '已排程' : '未排程'),
