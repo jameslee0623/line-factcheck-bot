@@ -476,6 +476,7 @@ const TERMINATOR_URL = 'https://danny0838.github.io/content-farm-terminator/file
 const DENY_CHUNK = 8000; // 每格留一點空間，不要貼著 9KB 上限
 const MAX_DENY_CHARS = 450000; // 全部屬性 500KB，名單壓縮後留一點空間給其他設定
 var _denyCache = null;
+var _denyCacheUpdated = null; // _denyCache 載入時的 LISTS_UPDATED；更新後不同就重載
 
 // 解析 Content Farm Terminator 的內容農場清單（一行一個網域）。
 // 丟掉的東西：# 註解、/^ 開頭的正則規則、IP、帶路徑的規則（有 / 的）、
@@ -597,14 +598,18 @@ function updateCredibilityLists() {
   return true;
 }
 function getDenylist() {
-  if (_denyCache) return _denyCache;
-  const map = {};
   const props = PropertiesService.getScriptProperties();
+  const updated = props.getProperty('LISTS_UPDATED') || '';
+  // 每月更新後 LISTS_UPDATED 會變；同一執行裡名單換了就要重載，
+  // 不然快取裡一直是舊名單（名單其實是空的也一樣：舊的空快取要重載）。
+  if (_denyCache && _denyCacheUpdated === updated) return _denyCache;
+  const map = {};
   const count = parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0;
   const joined = [];
   for (let i = 0; i < count; i++) joined.push(props.getProperty('DENY_' + i) || '');
   decodeDenylist(joined.join('')).forEach(function (d) { map[d] = true; });
   _denyCache = map;
+  _denyCacheUpdated = updated;
   return map;
 }
 function isDenylisted(url) {

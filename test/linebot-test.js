@@ -2941,6 +2941,23 @@ t('214. unexpected error inside handleEvent: logs and replies 出錯了 instead 
   assert(e.logs.some(l => l.indexOf('handleEvent 失敗') !== -1), 'failure logged');
 });
 
+t('215. denylist reloads after an update in the same run', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('LISTS_UPDATED', '2026-12-01');
+  e.props.set('DENY_COUNT', '1');
+  e.props.set('DENY_0', 'oldfarm.com');
+  eq(e.sb.isDenylisted('https://oldfarm.com/x'), true, 'old domain denied');
+  eq(e.sb.isDenylisted('https://newfarm.com/x'), false, 'new domain not yet denied');
+  // monthly update replaces the list
+  e.props.set('LISTS_UPDATED', '2026-12-04');
+  e.props.set('DENY_0', 'newfarm.com');
+  eq(e.sb.isDenylisted('https://newfarm.com/x'), true, 'new domain denied after update');
+  eq(e.sb.isDenylisted('https://oldfarm.com/x'), false, 'old domain gone after update');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
