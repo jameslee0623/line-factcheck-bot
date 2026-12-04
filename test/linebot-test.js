@@ -62,6 +62,7 @@ function fresh() {
       getResponseCode: () => code,
       getContentText: () => (typeof body === 'string' ? body : JSON.stringify(body)),
       getContent: () => (bytes || Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))),
+      getHeaders: () => ({ 'Content-Type': 'video/mp4' }),
     };
   }
   function geminiOk(text, sources) {
@@ -103,8 +104,13 @@ function fresh() {
           pushes.push(JSON.parse(opts.payload));
           return resp(state.pushCode || 200, '{}');
         }
+        if (url.indexOf('/message/') !== -1 && url.endsWith('/content/transcoding')) {
+          return resp(200, { status: state.transcodeStatus || 'succeeded' });
+        }
         if (url.indexOf('/message/') !== -1 && url.endsWith('/content')) {
+          if (state.videoFirst202) { state.videoFirst202 = false; return resp(202, ''); }
           if (!state.imageOk) return resp(404, 'not found');
+          if (state.videoBytes) return resp(200, '', Buffer.alloc(state.videoBytes));
           return resp(200, '', Buffer.from('fake-jpeg-bytes'));
         }
         if (url.indexOf('/group/') !== -1 && url.endsWith('/summary')) {
@@ -343,11 +349,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.9', () => {
+t('14. doPost logs Bot version 1.2.10', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.9') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.10') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -453,13 +459,16 @@ t('26. video URL in group -> silent', () => {
   eq(geminiCalls(e).length, 0, 'no gemini');
 });
 
-t('27. video message in 1:1 -> paused note; in group -> silent', () => {
+t('27. video message in 1:1 -> checked; in group -> silent without allow-list', () => {
   const e = fresh();
-  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'v1' } }));
-  assert(replyTexts(e)[0].indexOf('影片查核目前暫停') !== -1, 'paused note in 1:1');
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'video checked in 1:1');
+  e.props.set('ALLOW_C1', JSON.stringify({ U2: true }));
   e.sb.handleEvent(groupEv({ message: { type: 'video', id: 'v2' } }));
-  eq(e.replies.length, 1, 'group video silent');
+  eq(e.replies.length, 1, 'group video silent for a non-allowed sender');
 });
 
 // ================= image toggles =================
@@ -891,13 +900,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.9') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.10') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.9') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.10') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1776,6 +1785,83 @@ t('131. image download fetches api-data.line.me, not api.line.me', () => {
   const dl = e.calls.filter(c => c.url.endsWith('/content'));
   eq(dl.length, 1, 'one content fetch');
   assert(dl[0].url.indexOf('https://api-data.line.me/v2/bot/message/mid1/content') === 0, 'content host is api-data: ' + dl[0].url);
+});
+
+t('132. video downloads and Gemini gets video/mp4 inline data', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'video answer: ' + replyTexts(e)[0]);
+  const dl = e.calls.filter(c => c.url.endsWith('/content'));
+  eq(dl.length, 1, 'one content fetch');
+  assert(dl[0].url.indexOf('https://api-data.line.me/v2/bot/message/vid1/content') === 0, 'content host is api-data: ' + dl[0].url);
+  const parts = JSON.parse(geminiCalls(e)[0].opts.payload).contents[0].parts;
+  eq(parts[1].inlineData.mimeType, 'video/mp4', 'video mime type');
+  assert(parts[1].inlineData.data.length > 0, 'video bytes sent');
+});
+
+t('133. video 202 waits for transcoding then downloads', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.videoFirst202 = true;
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'video answer after 202: ' + replyTexts(e)[0]);
+  assert(e.calls.some(c => c.url.endsWith('/content/transcoding')), 'transcoding checked');
+  assert(e.sleeps.length >= 1 && e.sleeps[0] === 2000, 'waited 2s before checking');
+});
+
+t('134. video over 20MB gets the too-big message, no Gemini call', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.videoBytes = 21 * 1024 * 1024;
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  assert(replyTexts(e)[0].indexOf('影片太大') !== -1, 'too-big msg: ' + replyTexts(e)[0]);
+  eq(geminiCalls(e).length, 0, 'no gemini call for a too-big video');
+});
+
+t('135. video answer falls back to push when the reply fails', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.replyCode = 500;
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.pushes.length, 1, 'one push fallback');
+  eq(e.pushes[0].to, 'Uowner', 'push goes to the 1:1 user');
+  assert(e.pushes[0].messages[0].text.indexOf('查核答案') !== -1, 'push carries the answer');
+});
+
+t('136. VIDEO toggle flips the property, video off means silence', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:VIDEO' }));
+  eq(e.props.get('VIDEO'), '0', 'flipped off');
+  const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
+  assert(dump.indexOf('影片檔案') !== -1, 'panel shows the video row');
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.replies.length, 1, 'only the panel re-show reply, no video answer');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:VIDEO' }));
+  eq(e.props.get('VIDEO'), '1', 'flipped back on');
+});
+
+t('137. reply to a video with @ checks the video', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.replies.length, 1, 'direct video answered');
+  e.sb.handleEvent(msgEv({ message: { type: 'text', text: '查', quotedMessageId: 'vid1', mention: { mentionees: [{ isSelf: true }] } } }));
+  eq(e.replies.length, 2, 'quoted video answered');
+  assert(replyTexts(e)[1].indexOf('查核答案') !== -1, 'quoted video answer: ' + replyTexts(e)[1]);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

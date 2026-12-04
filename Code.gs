@@ -21,6 +21,7 @@
  *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 2000 tokens；600 字回答 + 8 條長網址來源約 2100 字，1200 不夠）
  *   FETCH_LINK_TEXT           — 1=抓取連結內文再查核，0=只傳連結（預設 1）
  *   IMAGE                     — 1=有字圖片查核（1:1 和群組用同一個開關），0=不查（預設 1）
+ *   VIDEO                     — 1=影片檔案查核（1:1 和群組用同一個開關），0=不查（預設 1）；影片連結永遠不查
  *   EXA_API_KEY               — Exa 免費搜尋金鑰（exa.ai 申請，每月 $10 額度不用信用卡）；沒設就照原本方式回答
  *   EXA                        — 1=即時搜尋開，0=關（預設 1；沒設 EXA_API_KEY 時就算開也不會搜尋）
  *   DENY_<n>                  — 不可靠來源名單（機器人自己寫，每格 9KB 上限所以切成多格）
@@ -59,14 +60,14 @@
  *   群組：訊息開頭是手動觸發詞（查 / !fact / !check…），或 @ 提到機器人，
  *         或內含網址（影片連結不自動觸發），或純文字超過字數下限；
  *         自動查核只對面板裡勾選的人生效，手動觸發任何人都可以用。
- *   1:1 私聊：任何文字都回（方便測試）；有字圖片也可以。
+ *   1:1 私聊：任何文字都回（方便測試）；有字圖片和影片也可以。
  *   設定面板：1:1 傳送「設定」「setting」「settings」（整則訊息只有這幾個字），只有擁有者可以用。
- *   影片查核目前暫停：影片檔案和影片連結都不查。
+ *   影片檔案可以查（20MB 以下，大約 1 分鐘的 720p 影片）；影片連結不查。
  */
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.9';
+const SCRIPT_VERSION = '1.2.10';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
@@ -75,6 +76,8 @@ const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const TRIGGERS_DEFAULT = ['!查', '!fact', '!check', '!factcheck', '查', '查一下', '幫我查'];
 const PANEL_TRIGGERS = ['設定', 'setting', 'settings']; // 整則訊息只有這幾個字才開面板
 const VIDEO_URL_RE = /youtube\.com|youtu\.be|vimeo\.com|tiktok\.com|facebook\.com\/watch|instagram\.com\/reel/i;
+// 影片大小上限：Gemini 內嵌上傳最多 20MB。LINE 聊天影片大約是 720p、每分鐘 19MB，所以 20MB 大約是 1 分鐘的影片。
+const VIDEO_MAX_BYTES = 20 * 1024 * 1024;
 
 const USAGE = '我是查核小幫手。用法：\n'
   + '• 貼文章連結，我會幫你查證\n'
@@ -145,6 +148,7 @@ function settings() {
     maxOutputTokens: numProp('MAX_OUTPUT_TOKENS', 2000),
     fetchLinkText: prop('FETCH_LINK_TEXT', '1') !== '0',
     image: prop('IMAGE', '1') !== '0',
+    video: prop('VIDEO', '1') !== '0',
     exa: prop('EXA', '1') !== '0' && prop('EXA_API_KEY', '') !== '',
     dark: prop('DARK_BG', '1') === '1',
     listsUpdated: prop('LISTS_UPDATED', ''),
@@ -559,7 +563,7 @@ function recentKey(chatId) {
 
 function rememberMessage(chatId, msg, senderName) {
   if (!msg || !msg.id) return;
-  if (msg.type !== 'text' && msg.type !== 'image') return;
+  if (msg.type !== 'text' && msg.type !== 'image' && msg.type !== 'video') return;
   try {
     const cache = CacheService.getScriptCache();
     const key = recentKey(chatId);
@@ -630,7 +634,7 @@ function handleEvent(ev) {
   if (isGroup && src.userId) {
     senderName = (jsonProp('GROUP_MEMBERS_' + groupId, {})[src.userId]) || '';
   }
-  if (msg.type === 'text' || msg.type === 'image') rememberMessage(chatId, msg, senderName);
+  if (msg.type === 'text' || msg.type === 'image' || msg.type === 'video') rememberMessage(chatId, msg, senderName);
 
   if (msg.type === 'text') {
     const text = (msg.text || '').trim();
@@ -655,7 +659,7 @@ function handleEvent(ev) {
     if (msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers))) {
       const target = findRecentMessage(chatId, msg.quotedMessageId);
       if (!target) {
-        replyLine(token, '找不到被回覆的那則訊息（只記得最近 6 小時的文字和圖片），請把文字複製給我。', s);
+        replyLine(token, '找不到被回覆的那則訊息（只記得最近 6 小時的文字、圖片和影片），請把文字複製給我。', s);
         return;
       }
       if (target.type === 'image') {
@@ -664,8 +668,12 @@ function handleEvent(ev) {
           replyLine(token, '圖片下載失敗，請再傳一次。', s);
           return;
         }
-        const imgAnswer = askGemini('請查核這張圖片裡的內容。', imageB64, s);
+        const imgAnswer = askGemini('請查核這張圖片裡的內容。', { mimeType: 'image/jpeg', data: imageB64 }, s);
         if (imgAnswer) replyLine(token, imgAnswer, s);
+        return;
+      }
+      if (target.type === 'video') {
+        checkVideo(token, target.id, isGroup ? groupId : src.userId, s);
         return;
       }
       let q = target.sender ? '以下是' + target.sender + '說的話，請查核：\n' + target.text
@@ -716,14 +724,16 @@ function handleEvent(ev) {
       replyLine(token, '圖片下載失敗，請再傳一次。', s);
       return;
     }
-    const answer = askGemini('請查核這張圖片裡的內容。', imageB64, s);
+    const answer = askGemini('請查核這張圖片裡的內容。', { mimeType: 'image/jpeg', data: imageB64 }, s);
     if (answer) replyLine(token, answer, s);
     return;
   }
 
   if (msg.type === 'video') {
-    // 影片查核暫停：1:1 說一聲，群組不說話
-    if (!isGroup) replyLine(token, '影片查核目前暫停，之後再開。', s);
+    // 影片檔案：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
+    if (!s.video) return;
+    if (isGroup && !isAllowed(groupId, src.userId)) return;
+    checkVideo(token, msg.id, isGroup ? groupId : src.userId, s);
     return;
   }
 
@@ -859,7 +869,7 @@ function handlePostback(ev) {
   }
   if (p[1] === 'toggle') {
     const key = p[2];
-    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG') return;
+    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO') return;
     const dflt = '1';
     setProp(key, prop(key, dflt) === '1' ? '0' : '1');
     replyFlex(token, panelFlex(settings()));
@@ -993,7 +1003,8 @@ function panelFlex(s) {
       flexRow('連結內文抓取', s.fetchLinkText ? '開' : '關', flexBtn('切換', 'panel:toggle:FETCH_LINK_TEXT'), s.dark),
       flexRow('即時搜尋 (Exa)', s.exa ? '開' : '關', flexBtn('切換', 'panel:toggle:EXA'), s.dark),
       flexRow('有字圖片', s.image ? '開' : '關', flexBtn('切換', 'panel:toggle:IMAGE'), s.dark),
-      flexRow('影片 · 檔案 / 連結', '暫停', null, s.dark),
+      flexRow('影片檔案', s.video ? '開' : '關', flexBtn('切換', 'panel:toggle:VIDEO'), s.dark),
+      flexRow('影片連結', '暫停', null, s.dark),
       flexRow('手動觸發', s.triggers.join(' / '), flexBtn('更改', 'panel:triggers'), s.dark)
     ], s.dark),
     flexSep(),
@@ -1325,7 +1336,7 @@ function attachSources(text, items) {
   return stripModelSources(text) + '\n\n資料來源：\n' + formatSourceList(items);
 }
 
-function askGemini(question, imageB64, s, searchQuery) {
+function askGemini(question, media, s, searchQuery) {
   s = s || settings();
   const primary = s.model;
   const fallback = s.fallback;
@@ -1341,7 +1352,7 @@ function askGemini(question, imageB64, s, searchQuery) {
   let q = question;
   let searched = false;
   let searchItems = [];
-  if (!imageB64 && searchQuery && s.exa) {
+  if (!media && searchQuery && s.exa) {
     const queryText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
     if (queryText.length >= 10) {
       searchItems = exaSearch(queryText);
@@ -1366,14 +1377,14 @@ function askGemini(question, imageB64, s, searchQuery) {
     }
   }
 
-  const res = callGeminiModel(primary, key, q, imageB64, s, !searched);
+  const res = callGeminiModel(primary, key, q, media, s, !searched);
   if (res.ok) return attachSources(res.text, searched ? searchItems : res.sources);
 
   // 可以換備用模型試試的錯誤：429（額度用完）、404（型號退役）、5xx（Google 那邊暫時出錯）、0（連不上或回應壞掉）
   const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code >= 500;
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
-    const res2 = callGeminiModel(fallback, key, q, imageB64, s, !searched);
+    const res2 = callGeminiModel(fallback, key, q, media, s, !searched);
     if (res2.ok) return attachSources(res2.text, searched ? searchItems : res2.sources);
     return friendlyGeminiError(res2.code, res2.body);
   }
@@ -1383,11 +1394,11 @@ function askGemini(question, imageB64, s, searchQuery) {
 // 呼叫 Gemini（必要時會重試）。成功回傳 { ok: true, text }，失敗回傳 { ok: false, code, body }。
 // useTools=false 時不附 Google 搜尋工具（Exa 已經搜過了，或本來就沒要用）。
 // 503 / 5xx / 連不上時等 2 秒再試一次（Google 暫時太忙，通常幾秒就好）。
-function callGeminiModel(model, key, question, imageB64, s, useTools) {
+function callGeminiModel(model, key, question, media, s, useTools) {
   s = s || settings();
   if (useTools === undefined) useTools = true;
   console.log('Gemini model: ' + model); // 在執行紀錄裡可以看到實際用的型號
-  const res = tryOnce(model, key, question, imageB64, useTools, s);
+  const res = tryOnce(model, key, question, media, useTools, s);
   if (res.ok) return res;
   // 搜尋工具可能不在免費額度內（Gemini 3.x 免費版不能用 Google 搜尋）：
   // 400 / 403 / 429 都拿掉搜尋再試一次（金鑰錯誤除外，重試也沒用）。
@@ -1395,7 +1406,7 @@ function callGeminiModel(model, key, question, imageB64, s, useTools) {
   // 第一次就沒用搜尋工具時，重試會是一模一樣的請求，所以不重試。
   if (useTools && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid/i.test(res.body)) {
     console.log(res.code + '，改用無搜尋重試');
-    const res2 = tryOnce(model, key, question, imageB64, false, s);
+    const res2 = tryOnce(model, key, question, media, false, s);
     if (res2.ok) {
       res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
       return res2;
@@ -1408,19 +1419,19 @@ function callGeminiModel(model, key, question, imageB64, s, useTools) {
   if (res.code === 0 || res.code >= 500) {
     console.log(res.code + '，等 2 秒再試一次');
     Utilities.sleep(2000);
-    return tryOnce(model, key, question, imageB64, useTools, s);
+    return tryOnce(model, key, question, media, useTools, s);
   }
   return res;
 }
 
 // 真正送一次請求。useTools=true 會附上 Google 搜尋。
-function tryOnce(model, key, question, imageB64, useTools, s) {
+function tryOnce(model, key, question, media, useTools, s) {
   s = s || settings();
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
 
   const parts = [{ text: s.systemPrompt + '\n\n要查核的內容：\n' + question }];
-  if (imageB64) {
-    parts.push({ inlineData: { mimeType: 'image/jpeg', data: imageB64 } });
+  if (media) {
+    parts.push({ inlineData: { mimeType: media.mimeType || 'image/jpeg', data: media.data } });
   }
   const payload = {
     contents: [{ parts: parts }],
@@ -1511,6 +1522,65 @@ function downloadLineImage(messageId) {
   }
 }
 
+// 下載 LINE 影片。回傳 { ok: true, data, mimeType }，或 { ok: false, reason }。
+// reason：'failed' 下載失敗，'preparing' 還在轉檔，'tooBig' 超過 20MB。
+// 影片剛傳來時可能還在準備：第一次抓到 202，就去問轉檔狀態，最多等 10 秒。
+function downloadLineVideo(messageId) {
+  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  if (!token || !messageId) return { ok: false, reason: 'failed' };
+  try {
+    let res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
+      headers: { Authorization: 'Bearer ' + token },
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() === 202) {
+      for (let i = 0; i < 5; i++) {
+        Utilities.sleep(2000);
+        const st = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content/transcoding', {
+          headers: { Authorization: 'Bearer ' + token },
+          muteHttpExceptions: true
+        });
+        let status = '';
+        try { status = JSON.parse(st.getContentText()).status || ''; } catch (e) { status = ''; }
+        if (status === 'succeeded') break;
+        if (status === 'failed') return { ok: false, reason: 'failed' };
+        if (i === 4) return { ok: false, reason: 'preparing' };
+      }
+      res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
+        headers: { Authorization: 'Bearer ' + token },
+        muteHttpExceptions: true
+      });
+    }
+    if (res.getResponseCode() !== 200) { console.log('下載影片失敗，狀態碼：' + res.getResponseCode()); return { ok: false, reason: 'failed' }; }
+    const bytes = res.getContent();
+    if (bytes.length > VIDEO_MAX_BYTES) return { ok: false, reason: 'tooBig' };
+    let mimeType = 'video/mp4';
+    try {
+      const h = res.getHeaders() || {};
+      mimeType = h['Content-Type'] || h['content-type'] || 'video/mp4';
+    } catch (e) { mimeType = 'video/mp4'; }
+    return { ok: true, data: Utilities.base64Encode(bytes), mimeType: mimeType };
+  } catch (err) {
+    console.log('下載影片失敗: ' + err);
+    return { ok: false, reason: 'failed' };
+  }
+}
+
+// 影片查核共用流程：下載 → 太大 / 準備中 / 失敗各回一句話 → 交給 Gemini → 回覆。
+// 回覆失敗（例如整個流程超過 60 秒，replyToken 過期）就改用推送，答案才不會不見。
+function checkVideo(token, messageId, pushTo, s) {
+  const dl = downloadLineVideo(messageId);
+  if (!dl.ok) {
+    if (dl.reason === 'tooBig') replyLine(token, '影片太大（超過 20MB，大約 1 分鐘的 720p 影片），無法查核。', s);
+    else if (dl.reason === 'preparing') replyLine(token, '影片還在準備中，請等一下再傳一次。', s);
+    else replyLine(token, '影片下載失敗，請再傳一次。', s);
+    return;
+  }
+  const answer = askGemini('請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
+  if (!answer) return;
+  if (!replyLine(token, answer, s) && pushTo) pushLine(pushTo, answer);
+}
+
 function replyMessages(replyToken, messages) {
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) {
@@ -1559,7 +1629,8 @@ function replyFlex(replyToken, flex) {
     '連結抓取：' + (s.fetchLinkText ? '開' : '關'),
     '即時搜尋：' + (s.exa ? '開' : '關'),
     '有字圖片：' + (s.image ? '開' : '關'),
-    '影片：暫停',
+    '影片檔案：' + (s.video ? '開' : '關'),
+    '影片連結：暫停',
     '回覆上限：' + s.maxReplyChars + ' 字',
     '版本：' + SCRIPT_VERSION,
     '每月檢查：' + (triggerExists() ? '已排程' : '未排程'),
