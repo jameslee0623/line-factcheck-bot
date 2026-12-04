@@ -2659,6 +2659,30 @@ t('190. caption track exists but download fails: says subtitle read failed', () 
   assert(q.indexOf('沒有字幕') === -1, 'no false no-subtitles claim: ' + q);
 });
 
+t('191. video too big: error message falls back to push when the reply fails', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.replyCode = 500;
+  e.state.videoBytes = 21 * 1024 * 1024;
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.pushes.length, 1, 'one push fallback');
+  assert(e.pushes[0].messages[0].text.indexOf('影片太大') !== -1, 'push carries the error: ' + e.pushes[0].messages[0].text);
+});
+
+t('192. video download fails: error message falls back to push when the reply fails', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.replyCode = 500;
+  e.state.imageOk = false;
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.pushes.length, 1, 'one push fallback');
+  assert(e.pushes[0].messages[0].text.indexOf('下載失敗') !== -1, 'push carries the error: ' + e.pushes[0].messages[0].text);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

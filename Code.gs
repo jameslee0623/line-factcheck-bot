@@ -1880,9 +1880,13 @@ function downloadLineVideo(messageId) {
 function checkVideo(token, messageId, pushTo, s) {
   const dl = downloadLineVideo(messageId);
   if (!dl.ok) {
-    if (dl.reason === 'tooBig') replyLine(token, '影片太大（超過 20MB，大約 1 分鐘的 720p 影片），無法查核。', s);
-    else if (dl.reason === 'preparing') replyLine(token, '影片還在準備中，請等一下再傳一次。', s);
-    else replyLine(token, '影片下載失敗，請再傳一次。', s);
+    // 錯誤訊息也要走回覆失敗改推播：影片這條路最慢，最容易超過回覆期限，
+    // 只回覆不推播的話，使用者等半天什麼都收不到。
+    let errMsg = '';
+    if (dl.reason === 'tooBig') errMsg = '影片太大（超過 20MB，大約 1 分鐘的 720p 影片），無法查核。';
+    else if (dl.reason === 'preparing') errMsg = '影片還在準備中，請等一下再傳一次。';
+    else errMsg = '影片下載失敗，請再傳一次。';
+    if (!replyLine(token, errMsg, s) && pushTo) pushLine(pushTo, errMsg);
     return;
   }
   const answer = askGemini('請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
