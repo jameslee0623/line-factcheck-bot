@@ -1351,45 +1351,45 @@ function monthlyModelCheck() {
   const s = settings();
   const key = prop('GEMINI_API_KEY', '');
   const models = listModels();
-  if (!models) {
-    console.log('每月模型檢查：拿不到模型清單，這次不換');
-    return;
-  }
-  const names = models.map(function (m) { return m.name; });
+  if (models) {
+    const names = models.map(function (m) { return m.name; });
 
-  if (names.indexOf(s.model) === -1) {
-    const cands = rankFlashModels(models, false);
-    let picked = '';
-    for (let i = 0; i < cands.length; i++) {
-      if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
-    }
-    if (picked) {
-      console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
-      setProp('GEMINI_MODEL', picked);
+    if (names.indexOf(s.model) === -1) {
+      const cands = rankFlashModels(models, false);
+      let picked = '';
+      for (let i = 0; i < cands.length; i++) {
+        if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
+      }
+      if (picked) {
+        console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
+        setProp('GEMINI_MODEL', picked);
+      } else {
+        console.log('每月模型檢查：' + s.model + ' 已退役，但找不到可用的 Flash 模型');
+      }
     } else {
-      console.log('每月模型檢查：' + s.model + ' 已退役，但找不到可用的 Flash 模型');
+      console.log('每月模型檢查：主要模型 ' + s.model + ' 還在，不換');
+    }
+
+    if (names.indexOf(s.fallback) === -1) {
+      const cands = rankFlashModels(models, true);
+      let picked = '';
+      for (let i = 0; i < cands.length; i++) {
+        if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
+      }
+      if (picked) {
+        console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
+        setProp('GEMINI_MODEL_FALLBACK', picked);
+      } else {
+        console.log('每月模型檢查：' + s.fallback + ' 已退役，但找不到可用的 Flash-Lite 模型');
+      }
+    } else {
+      console.log('每月模型檢查：備用模型 ' + s.fallback + ' 還在，不換');
     }
   } else {
-    console.log('每月模型檢查：主要模型 ' + s.model + ' 還在，不換');
+    console.log('每月模型檢查：拿不到模型清單，這次不換模型');
   }
 
-  if (names.indexOf(s.fallback) === -1) {
-    const cands = rankFlashModels(models, true);
-    let picked = '';
-    for (let i = 0; i < cands.length; i++) {
-      if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
-    }
-    if (picked) {
-      console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
-      setProp('GEMINI_MODEL_FALLBACK', picked);
-    } else {
-      console.log('每月模型檢查：' + s.fallback + ' 已退役，但找不到可用的 Flash-Lite 模型');
-    }
-  } else {
-    console.log('每月模型檢查：備用模型 ' + s.fallback + ' 還在，不換');
-  }
-
-  // 同一次每月檢查也更新不可靠來源名單（失敗不影響模型檢查）。
+  // 同一次每月檢查也更新不可靠來源名單（失敗不影響模型檢查；模型清單拿不到時也要更新）。
   updateCredibilityLists();
 }
 

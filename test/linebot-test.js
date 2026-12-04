@@ -2883,6 +2883,17 @@ t('209. quoted message over 1000 chars keeps its tail (cap is 4000)', () => {
   assert(q.indexOf('關鍵字尾巴') !== -1, 'tail kept in quoted check');
 });
 
+t('210. model list fails: denylist still updates', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.listCode = 500;
+  e.state.cred1 = { 'badfarm.com': { s: 0.1 } };
+  e.sb.monthlyModelCheck();
+  eq(e.props.get('LISTS_UPDATED'), new Date().toISOString().slice(0, 10), 'lists updated despite models failure');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
