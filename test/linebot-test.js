@@ -2775,6 +2775,17 @@ t('200. quoted bare TikTok link in group: refusal only, no checking push', () =>
   eq(geminiCalls(e).length, 0, 'no Gemini call');
 });
 
+t('201. bare 查 gets the usage text, no Gemini call', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '查' }));
+  eq(e.replies.length, 1, 'one reply');
+  assert(replyTexts(e)[0].indexOf('我是查核小幫手') !== -1, 'usage text: ' + replyTexts(e)[0]);
+  eq(geminiCalls(e).length, 0, 'no Gemini call for a bare trigger');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

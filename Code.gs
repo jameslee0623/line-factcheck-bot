@@ -962,8 +962,9 @@ function stripTrigger(text, triggers) {
     if (tr && tr.length > best.length && t.toLowerCase().indexOf(tr.toLowerCase()) === 0) best = tr;
   });
   if (!best) return t;
-  const stripped = t.slice(best.length).trim();
-  return stripped || t;
+  // 去掉觸發詞後沒剩字（整則訊息只有「查」）：回空字串，呼叫端會回用法說明，
+  // 不要退回原本的文字去查核一個字。
+  return t.slice(best.length).trim();
 }
 
 // ---------- 設定面板：文字操作 ----------
