@@ -2497,7 +2497,7 @@ t('178. 429 no markers, Lite day count at limit: daily message from the counter'
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
-  e.props.set('GEM_DAY_gemini-3.5-flash-lite', todayStr() + ':499');
+  e.props.set('GEM_DAY_gemini-3.5-flash-lite', todayStr() + ':500');
   e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
   e.sb.handleEvent(groupEv({ text: '查 x' }));
   assert(replyTexts(e)[0].indexOf('明天再試') !== -1, 'daily msg: ' + replyTexts(e)[0]);
@@ -2510,7 +2510,7 @@ t('179. 429 no markers, Lite minute count at limit: wait-a-minute message from t
   e.props.set('OWNER_USER_ID', 'Uowner');
   const now = Date.now();
   const stamps = [];
-  for (let i = 0; i < 14; i++) stamps.push(now - i * 1000);
+  for (let i = 0; i < 15; i++) stamps.push(now - i * 1000);
   e.props.set('GEM_MIN_gemini-3.5-flash-lite', JSON.stringify(stamps));
   e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
   e.sb.handleEvent(groupEv({ text: '查 x' }));
@@ -2605,6 +2605,32 @@ t('186. tools 400 then no-tools 404: retired-model message, not a 400 error', ()
   };
   e.sb.handleEvent(groupEv({ text: '查 x' }));
   assert(replyTexts(e)[0].indexOf('退役') !== -1, 'retired msg: ' + replyTexts(e)[0]);
+});
+
+t('187. failed attempts do not count: 429s leave no day counter', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(!e.props.has('GEM_DAY_gemini-3.8-flash'), 'no Flash successes recorded');
+  assert(!e.props.has('GEM_DAY_gemini-3.5-flash-lite'), 'no Lite successes recorded');
+});
+
+t('188. minute-before-day: both counters at limit, wait-a-minute wins', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEM_DAY_gemini-3.5-flash-lite', todayStr() + ':500');
+  const now = Date.now();
+  const stamps = [];
+  for (let i = 0; i < 15; i++) stamps.push(now - i * 1000);
+  e.props.set('GEM_MIN_gemini-3.5-flash-lite', JSON.stringify(stamps));
+  e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
+  e.sb.handleEvent(groupEv({ text: '查 x' }));
+  assert(replyTexts(e)[0].indexOf('等一分鐘') !== -1, 'per-minute wins: ' + replyTexts(e)[0]);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -1281,7 +1281,6 @@ function rankFlashModels(models, lite) {
 // 用一個很小的請求確認這個模型真的能用（免費額度內）。
 function verifyModel(name, key) {
   try {
-    recordGeminiCall(name); // 守望 ping 也是 generateContent，要算進額度
     const res = UrlFetchApp.fetch(GEMINI_BASE + encodeURIComponent(name) + ':generateContent?key=' + encodeURIComponent(key), {
       method: 'post',
       contentType: 'application/json',
@@ -1292,6 +1291,7 @@ function verifyModel(name, key) {
       muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) return false;
+    recordGeminiCall(name); // 守望 ping 也是 generateContent，成功才算進額度
     const data = JSON.parse(res.getContentText());
     const cand = (data.candidates || [])[0];
     return !!(cand && cand.content && (cand.content.parts || []).some(function (p) { return p.text; }));
@@ -1683,7 +1683,6 @@ function callGeminiModel(model, key, question, media, s, useTools) {
 // 真正送一次請求。useTools=true 會附上 Google 搜尋。
 function tryOnce(model, key, question, media, useTools, s) {
   s = s || settings();
-  recordGeminiCall(model); // 每打一次就記一次，429 沒有標記時靠這個計數來分每分鐘還是每天
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
 
   const parts = [{ text: s.systemPrompt + '\n\n要查核的內容：\n' + question }];
@@ -1716,6 +1715,9 @@ function tryOnce(model, key, question, media, useTools, s) {
     console.log('Gemini 錯誤 ' + code + ': ' + body.slice(0, 2000)); // 印夠長，quotaId 才看得到
     return { ok: false, code: code, body: body };
   }
+  // 只有 200 才記一次：真的被 Google 處理的才算額度。429 是被拒絕的，沒用到額度；
+  // 每次嘗試都記的話，一則問題最多 4 次嘗試會把每天計數灌爆，429 種類就分錯了。
+  recordGeminiCall(model);
 
   let data;
   try {
@@ -1746,7 +1748,7 @@ function tryOnce(model, key, question, media, useTools, s) {
   return { ok: true, text: text.trim(), sources: sources };
 }
 
-// 記一次 Gemini generateContent 呼叫：今天第幾次、最近 60 秒第幾次。
+// 記一次 Gemini generateContent 成功呼叫：今天第幾次、最近 60 秒第幾次。
 // 存在 Script Properties，跨執行都留著。日期用機器人時區的年月日（Google
 // 額度按太平洋午夜換日，機器人時區就是美西時間）。
 // 並行執行偶爾會互相蓋掉一次，計數只用來判斷 429 種類，差一次沒關係，所以不用鎖。
@@ -1790,8 +1792,10 @@ function friendlyGeminiError(code, body, model) {
     const limits = (model && GEMINI_FREE_LIMITS[model]) || null;
     if (limits) {
       const counts = geminiCallCounts(model);
-      if (counts.day >= limits.rpd) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
+      // 先看每分鐘：每分鐘滿了是更精確、恢復更快的診斷；每天真的用完時，
+      // 下一次嘗試的每分鐘計數會是低的，到時再說「明天再試」。
       if (counts.min >= limits.rpm) return '問太快了，等一分鐘再試一次。';
+      if (counts.day >= limits.rpd) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
     }
     return '免費額度暫時用完了，等一會兒再試，如果還是不行就明天再試。';
   }
