@@ -1363,6 +1363,7 @@ function monthlyModelCheck() {
       if (picked) {
         console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
         setProp('GEMINI_MODEL', picked);
+        if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新主要模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.model + ' 已退役，但找不到可用的 Flash 模型');
       }
@@ -1379,6 +1380,7 @@ function monthlyModelCheck() {
       if (picked) {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
         setProp('GEMINI_MODEL_FALLBACK', picked);
+        if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新備用模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，但找不到可用的 Flash-Lite 模型');
       }
@@ -1843,6 +1845,8 @@ function friendlyGeminiError(code, body, model) {
       // 下一次嘗試的每分鐘計數會是低的，到時再說「明天再試」。
       if (counts.min >= limits.rpm) return '問太快了，等一分鐘再試一次。';
       if (counts.day >= limits.rpd) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
+    } else if (model) {
+      console.log('429 分類：模型 ' + model + ' 不在免費額度表裡，無法用計數判斷每分鐘還是每天');
     }
     return '免費額度暫時用完了，等一會兒再試，如果還是不行就明天再試。';
   }

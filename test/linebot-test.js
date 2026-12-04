@@ -2894,6 +2894,29 @@ t('210. model list fails: denylist still updates', () => {
   eq(e.props.get('LISTS_UPDATED'), new Date().toISOString().slice(0, 10), 'lists updated despite models failure');
 });
 
+t('211. 429 for an unknown model: generic message and a warning is logged', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  const msg = e.sb.friendlyGeminiError(429, 'You exceeded your current quota', 'gemini-9-unknown');
+  assert(msg.indexOf('等一會兒再試') !== -1, 'generic msg: ' + msg);
+  assert(e.logs.some(l => l.indexOf('不在免費額度表') !== -1), 'warning logged: ' + e.logs.join(' / '));
+});
+
+t('212. monthly check picks an unknown model: warning about missing limits', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_MODEL', 'gemini-1.0-flash');
+  e.state.modelList = [
+    { name: 'models/gemini-9-flash', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+  ];
+  e.sb.monthlyModelCheck();
+  eq(e.props.get('GEMINI_MODEL'), 'gemini-9-flash', 'switched to the new model');
+  assert(e.logs.some(l => l.indexOf('不在免費額度表') !== -1), 'warning logged: ' + e.logs.join(' / '));
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
