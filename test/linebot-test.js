@@ -367,11 +367,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.14', () => {
+t('14. doPost logs Bot version 1.2.15', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.14') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.15') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -926,13 +926,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.14') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.15') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.14') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.15') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -2119,11 +2119,67 @@ t('152. Exa query is capped at 500 chars', () => {
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('EXA_API_KEY', 'x');
   const longText = '查 ' + '每天吃大蒜可以治百病是真的嗎？'.repeat(200);
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('濃縮') !== -1) return e.resp(200, e.geminiOk('摘'.repeat(600)));
+    return e.resp(200, e.geminiOk());
+  };
   e.sb.handleEvent(msgEv({ text: longText }));
   eq(exaCalls(e).length, 1, 'Exa searched once');
   const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
   assert(query.length <= 500, 'query capped: ' + query.length);
   assert(query.length === 500, 'query uses the full 500');
+});
+
+t('153. long source is summarized for Exa, not cut at 500 chars', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.linkHtml = '<html><body><p>' + '開頭廢話。'.repeat(150) + '關鍵主張：每天吃大蒜可以治百病，是真的嗎？</p></body></html>';
+  e.state.exa = { results: [
+    { title: '大蒜治百病迷思', url: 'https://example.com/garlic', text: '大蒜不能治百病。' },
+  ] };
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('濃縮') !== -1) return e.resp(200, e.geminiOk('摘要：這篇文章說每天吃大蒜可以治百病'));
+    return e.resp(200, e.geminiOk());
+  };
+  e.sb.handleEvent(groupEv({ text: 'https://example.com/article' }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.indexOf('大蒜可以治百病') !== -1, 'Exa searched the summary, which keeps the key claim: ' + query);
+  assert(query.indexOf('開頭廢話') === -1, 'Exa did not get the cut-off first 500 chars');
+});
+
+t('154. short source is sent as-is, no summarize call', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.sb.handleEvent(msgEv({ text: '每天吃雞蛋會讓膽固醇過高嗎' }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.indexOf('雞蛋') !== -1, 'query is the message itself');
+  assert(geminiCalls(e).every(function (c) { return c.opts.payload.indexOf('濃縮') === -1; }), 'no summarize call for short text');
+});
+
+t('155. summarize failure falls back to the first 500 chars', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  const longText = '查 ' + '甲'.repeat(600) + '關鍵主張大蒜治百病';
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('濃縮') !== -1) return e.resp(500, 'err');
+    return e.resp(200, e.geminiOk());
+  };
+  e.sb.handleEvent(msgEv({ text: longText }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.length === 500, 'fell back to the first 500 chars: ' + query.length);
+  assert(query === '甲'.repeat(500), 'fallback is the raw first 500 chars');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

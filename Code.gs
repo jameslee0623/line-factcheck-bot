@@ -67,7 +67,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.14';
+const SCRIPT_VERSION = '1.2.15';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_CONTENT_URL = 'https://api-data.line.me/v2/bot/message/'; // + messageId + '/content' (content is on api-data, NOT api.line.me — LINE docs say this domain differs from all other endpoints)
@@ -591,8 +591,8 @@ function isDenylisted(url) {
 // 回傳結果陣列 [{title, url, content}]，交給 Gemini 判斷。
 // 沒設 EXA_API_KEY、搜尋失敗或沒有結果都回空陣列，機器人就照原本的方式回答。
 // Exa 搜尋問題最多幾個字：官方 OpenAPI（v2.0.0）的 query 欄位只有 minLength 1，
-// 沒有寫 maxLength，所以沒有硬上限；但問句太長會讓搜尋失焦，500 字是夠用的上限，
-// 而且文章開頭 500 字通常就是標題加導言。這裡是唯一會切問句的地方，
+// 沒有寫 maxLength，所以沒有硬上限；但問句太長會讓搜尋失焦，500 字是夠用的上限。
+// 超過 500 字時先由 summarizeForSearch 濃縮成摘要，這裡只是最後一道保險，
 // 所有搜尋問題（訊息、OCR、影片讀文、字幕、文章內文）都經過這裡，保證不超限。
 const SEARCH_QUERY_MAX_CHARS = 500;
 
@@ -1472,6 +1472,18 @@ function readMediaText(media, s) {
   return (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
 }
 
+// 搜尋問題超過 500 字時，先請備用模型（Lite）濃縮成 500 字以內的摘要再搜。
+// 直接切前 500 字會丟掉後面的重點。摘要失敗就回原文前 500 字，搜尋照舊走。
+function summarizeForSearch(text, s) {
+  if (text.length <= SEARCH_QUERY_MAX_CHARS) return text;
+  const key = prop('GEMINI_API_KEY', '');
+  if (!key) return text.slice(0, SEARCH_QUERY_MAX_CHARS);
+  const model = s.fallback || s.model;
+  const res = callGeminiModel(model, key, '請把下面這段文字濃縮成 500 字以內的摘要，保留最重要的主張、數字、人名和地名。只要寫摘要，不要加任何判斷或查核。\n\n' + text, '', s, false);
+  if (!res.ok || !res.text) return text.slice(0, SEARCH_QUERY_MAX_CHARS);
+  return res.text.replace(/\s+/g, ' ').trim().slice(0, SEARCH_QUERY_MAX_CHARS);
+}
+
 function askGemini(question, media, s, searchQuery) {
   s = s || settings();
   const primary = s.model;
@@ -1483,7 +1495,8 @@ function askGemini(question, media, s, searchQuery) {
   }
 
   // Exa 即時搜尋：文字問題直接拿問題去搜；圖片和影片先用備用模型讀出內容，
-  // 再拿那段文字去搜。搜尋成功就不用 Google 搜尋工具（免費版 3.x 不能用，會直接 429）。
+  // 再拿那段文字去搜。超過 500 字時先濃縮成摘要再搜（見 summarizeForSearch）。
+  // 搜尋成功就不用 Google 搜尋工具（免費版 3.x 不能用，會直接 429）。
   // 結果編號 1、2、3… 和回答裡的 [1]、[2] 對上，機器人最後自己附來源清單。
   let q = question;
   let searched = false;
@@ -1494,6 +1507,8 @@ function askGemini(question, media, s, searchQuery) {
   } else if (!media && searchQuery && s.exa) {
     queryText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
   }
+  // 超過 500 字不直接切前 500 字（會丟掉後面的重點），先請備用模型濃縮成摘要再搜。
+  if (queryText.length > SEARCH_QUERY_MAX_CHARS) queryText = summarizeForSearch(queryText, s);
   if (queryText.length >= 10) {
     searchItems = exaSearch(queryText);
     // 沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
