@@ -786,7 +786,12 @@ function handleEvent(ev) {
     replyLine(token, JOIN_HELLO, settings());
     return;
   }
-  if (ev.type !== 'message') return; // leave / follow 等事件不處理
+  // 有人加好友：follow 事件有 replyToken，回用法說明打招呼
+  if (ev.type === 'follow') {
+    replyLine(token, USAGE, settings());
+    return;
+  }
+  if (ev.type !== 'message') return; // leave 等事件不處理
 
   const msg = ev.message || {};
   const src = ev.source || {};
