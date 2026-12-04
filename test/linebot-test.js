@@ -169,6 +169,7 @@ function fresh() {
           return resp(200, state.ytPlayer || {});
         }
         if (url.indexOf('fmt=json3') !== -1) {
+          if (state.ytCapCode && state.ytCapCode !== 200) return resp(state.ytCapCode, 'err');
           return resp(200, state.ytCaptions || { events: [] });
         }
         if (url.indexOf('oembed') !== -1) {
@@ -2631,6 +2632,31 @@ t('188. minute-before-day: both counters at limit, wait-a-minute wins', () => {
   e.state.gemini = () => e.resp(429, { error: { code: 429, message: 'You exceeded your current quota' } });
   e.sb.handleEvent(groupEv({ text: '查 x' }));
   assert(replyTexts(e)[0].indexOf('等一分鐘') !== -1, 'per-minute wins: ' + replyTexts(e)[0]);
+});
+
+t('189. InnerTube down, oEmbed ok: says subtitle read failed, not no subtitles', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.ytPlayerCode = 500;
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  const q = geminiQuestion(e);
+  assert(q.indexOf('字幕讀取失敗') !== -1, 'read-failed wording: ' + q);
+  assert(q.indexOf('沒有字幕') === -1, 'no false no-subtitles claim: ' + q);
+  assert(q.indexOf('oEmbed 標題') !== -1, 'title still present: ' + q);
+});
+
+t('190. caption track exists but download fails: says subtitle read failed', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.ytCapCode = 500;
+  e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  const q = geminiQuestion(e);
+  assert(q.indexOf('字幕讀取失敗') !== -1, 'read-failed wording: ' + q);
+  assert(q.indexOf('沒有字幕') === -1, 'no false no-subtitles claim: ' + q);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -295,8 +295,10 @@ function fetchLinkText(url) {
 // 抓 YouTube 字幕稿，查影片裡實際說了什麼。不用官方 API：官方 captions.download
 // 只給影片擁有者用，別人的影片會回 403。這裡用播放器自己的 InnerTube 接口
 //（ANDROID 客戶端，不用 key），YouTube 一改接口就可能壞，壞了要再修。
-// 回傳 { transcript, title, description }；沒有字幕時 transcript 是 ''，只有標題和簡介；
+// 回傳 { transcript, title, description, transcriptUnknown }；沒有字幕時 transcript 是 ''，只有標題和簡介；
 // 抓不到時回 null。字幕最多取前 4000 字，和連結內文上限一樣。
+// transcriptUnknown：true 表示字幕「讀不到」（InnerTube 或字幕下載失敗），不是「沒有字幕」——
+// 讀不到和沒有字幕是兩回事，不能混著講。
 function fetchYouTubeTranscript(url) {
   const id = youtubeVideoId(url);
   if (!id) return null;
@@ -322,7 +324,8 @@ function fetchYouTubeTranscript(url) {
   }
   if (!player) {
     // InnerTube 抓不到時，只剩 oEmbed 的標題；兩個都沒有才回 null。
-    return oembedTitle ? { transcript: '', title: oembedTitle, description: '' } : null;
+    // 有標題但沒字幕稿：字幕狀態是「讀不到」，不是「沒有字幕」。
+    return oembedTitle ? { transcript: '', title: oembedTitle, description: '', transcriptUnknown: true } : null;
   }
   const details = player.videoDetails || {};
   const title = details.title || oembedTitle;
@@ -334,7 +337,8 @@ function fetchYouTubeTranscript(url) {
     const cap = UrlFetchApp.fetch(track.baseUrl + '&fmt=json3', { muteHttpExceptions: true });
     if (cap.getResponseCode() !== 200) {
       console.log('YouTube 字幕下載失敗，狀態碼：' + cap.getResponseCode());
-      return { transcript: '', title: title, description: desc };
+      // 字幕軌明明有，檔案卻下載不到：狀態是「讀不到」，不是「沒有字幕」。
+      return { transcript: '', title: title, description: desc, transcriptUnknown: true };
     }
     const capJson = JSON.parse(cap.getContentText());
     const parts = [];
@@ -346,7 +350,7 @@ function fetchYouTubeTranscript(url) {
     return { transcript: text, title: title, description: desc };
   } catch (err) {
     console.log('YouTube 字幕下載失敗: ' + err);
-    return { transcript: '', title: title, description: desc };
+    return { transcript: '', title: title, description: desc, transcriptUnknown: true };
   }
 }
 
@@ -389,6 +393,12 @@ function linkEnrichment(url, s, messageText) {
       return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片有沒有字幕或說了什麼。）', searchText: '' };
     }
     if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript, searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
+    if (yt.transcriptUnknown) {
+      // 字幕讀不到（InnerTube 或字幕下載失敗）：只能看標題，不要說「沒有字幕」。
+      let extra = '\n\nYouTube 影片標題：' + yt.title + '（字幕讀取失敗，只能看標題）';
+      if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
+      return { extra: extra, searchText: yt.title || '' };
+    }
     let extra = '\n\nYouTube 影片標題：' + yt.title + '（沒有字幕，只能看標題和簡介）';
     if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
     return { extra: extra, searchText: yt.title || '' };
