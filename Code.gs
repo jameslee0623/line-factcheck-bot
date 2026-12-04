@@ -668,10 +668,20 @@ function exaSearch(query, s) {
 
 // 抓訊息裡第一個網址。中文訊息常把連結和句號連著貼（「看看這個 https://…。 」），
 // 句尾的標點要去掉，不然抓文章會 404。兩個 replace 分開寫：中文標點一組，英文標點一組。
+// 括號例外：維基百科網址常以「)」結尾，那是網址的一部分；只有「)」比「(」多時，
+// 結尾的「)」才是句子的括號。重複跑到穩定為止，因為「。)」要先去括號、再去句號。
 function firstUrl(text) {
   const m = (text || '').match(/https?:\/\/[^\s]+/i);
   if (!m) return '';
-  return m[0].replace(/[。！？；：、，）}]+$/, '').replace(/[.,;:!?)}\]>]+$/, '');
+  let url = m[0];
+  let prev = '';
+  while (url !== prev) {
+    prev = url;
+    url = url.replace(/[。！？；：、，}]+$/, '').replace(/[.,;:!?}\]>]+$/, '');
+    if (url.endsWith(')') && (url.match(/\)/g) || []).length > (url.match(/\(/g) || []).length) url = url.slice(0, -1);
+    if (url.endsWith('）') && (url.match(/）/g) || []).length > (url.match(/（/g) || []).length) url = url.slice(0, -1);
+  }
+  return url;
 }
 
 function isVideoUrl(url) {

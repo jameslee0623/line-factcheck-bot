@@ -2970,6 +2970,28 @@ t('216. non-YouTube video link with text: answer says only the text is checked',
   assert(q.indexOf('不要猜影片說了什麼') !== -1, 'told not to guess the video');
 });
 
+t('217. Wikipedia URL ending in ) keeps its closing paren', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '看看這個 https://zh.wikipedia.org/wiki/貓_(動物)' }));
+  const calls = e.calls.filter(c => c.url.indexOf('wikipedia.org') !== -1);
+  eq(calls.length, 1, 'article fetched once');
+  assert(calls[0].url === 'https://zh.wikipedia.org/wiki/貓_(動物)', 'paren kept: ' + calls[0].url);
+});
+
+t('218. URL with balanced inner parens loses only the extra sentence paren', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '(看看這個 https://example.com/a_(b))' }));
+  const calls = e.calls.filter(c => c.url.indexOf('example.com') !== -1);
+  eq(calls.length, 1, 'article fetched once');
+  assert(calls[0].url === 'https://example.com/a_(b)', 'one paren stripped: ' + calls[0].url);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
