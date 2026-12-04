@@ -2958,6 +2958,18 @@ t('215. denylist reloads after an update in the same run', () => {
   eq(e.sb.isDenylisted('https://oldfarm.com/x'), false, 'old domain gone after update');
 });
 
+t('216. non-YouTube video link with text: answer says only the text is checked', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '這個說法是真的嗎 https://www.tiktok.com/@user/video/1234567890123456789' }));
+  eq(e.replies.length, 1, 'answered, not refused');
+  const q = geminiQuestion(e, 0);
+  assert(q.indexOf('影片內容讀取不到') !== -1, 'note in question: ' + q.slice(-120));
+  assert(q.indexOf('不要猜影片說了什麼') !== -1, 'told not to guess the video');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

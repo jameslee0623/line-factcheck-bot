@@ -403,7 +403,8 @@ function linkEnrichment(url, s, messageText) {
     if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
     return { extra: extra, searchText: yt.title || '' };
   }
-  if (isVideoUrl(url)) return { extra: '', searchText: '' };
+  // 非 YouTube 影片連結：內容下載不到，只查核使用者打的文字，不要讓模型猜影片內容。
+  if (isVideoUrl(url)) return { extra: '\n\n（這個平台的影片內容讀取不到，只能查核上面打的文字，不要猜影片說了什麼。）', searchText: '' };
   if (!s.fetchLinkText) return { extra: '', searchText: '' };
   const page = fetchLinkText(url);
   if (!page) return { extra: '', searchText: '' };
