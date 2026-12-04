@@ -2717,6 +2717,30 @@ t('195. fresh processing marker (under 6 min): redelivery absorbed', () => {
   eq(e.replies.length, 0, 'live processing absorbed');
 });
 
+t('196. article link with trailing 。 still fetches the article', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '看看這個 https://example.com/article。' }));
+  const calls = e.calls.filter(c => c.url.indexOf('example.com/article') !== -1);
+  eq(calls.length, 1, 'article fetched once');
+  assert(calls[0].url === 'https://example.com/article', 'no trailing 。: ' + calls[0].url);
+  const q = geminiQuestion(e);
+  assert(q.indexOf('文章內文在這裡') !== -1, 'article text in question: ' + q);
+});
+
+t('197. link with trailing ascii punctuation (!, ), .) is stripped', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '看看這個 (https://example.com/article)!' }));
+  const calls = e.calls.filter(c => c.url.indexOf('example.com/article') !== -1);
+  eq(calls.length, 1, 'article fetched once');
+  assert(calls[0].url === 'https://example.com/article', 'punctuation stripped: ' + calls[0].url);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

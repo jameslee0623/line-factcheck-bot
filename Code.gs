@@ -660,9 +660,12 @@ function exaSearch(query, s) {
   }
 }
 
+// 抓訊息裡第一個網址。中文訊息常把連結和句號連著貼（「看看這個 https://…。 」），
+// 句尾的標點要去掉，不然抓文章會 404。兩個 replace 分開寫：中文標點一組，英文標點一組。
 function firstUrl(text) {
   const m = (text || '').match(/https?:\/\/[^\s]+/i);
-  return m ? m[0] : '';
+  if (!m) return '';
+  return m[0].replace(/[。！？；：、，）}]+$/, '').replace(/[.,;:!?)}\]>]+$/, '');
 }
 
 function isVideoUrl(url) {
