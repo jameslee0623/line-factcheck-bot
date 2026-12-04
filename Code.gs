@@ -17,6 +17,7 @@
  *   SYSTEM_PROMPT             — 查核提示詞（預設見下方 SYSTEM_PROMPT_DEFAULT）
  *   TRIGGERS                  — 手動觸發詞，用逗號分開（預設：?查,?fact,?check,?factcheck,查,查一下,幫我查）
  *   AUTO_MIN_CHARS            — 自動查核的字數下限（預設 200 字；手動觸發不受限）
+ *   AUTO_CHECK                — 1=主動監控群組（連結、長文、圖片、影片自動查核），0=只接受手動觸發（關鍵字或 @ 機器人；1:1 不受影響，預設 1）
  *   MAX_REPLY_CHARS           — 回覆字數上限（預設 5000；LINE 單則訊息上限就是 5000，設滿才不會在來源清單中間被切斷）
  *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 2000 tokens；600 字回答 + 8 條長網址來源約 2100 字，1200 不夠）
  *   MAX_SEARCH_QUERY_CHARS      — 搜尋問題上限（預設 500 字；超過時先濃縮成摘要再搜）
@@ -69,7 +70,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.2.25';
+const SCRIPT_VERSION = '1.2.26';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -98,6 +99,8 @@ const USAGE = '我是查核小幫手。用法：\n'
 
 // 加入群組時打招呼，讓大家知道機器人來了。
 const JOIN_HELLO = '大家好，我是查核小幫手。長訊息和連結我會自動查核；想查某則訊息，就回覆它並 @ 我。';
+// 主動監控關掉時用的打招呼：只接受手動觸發。
+const JOIN_HELLO_MANUAL = '大家好，我是查核小幫手。想查什麼就 @ 我，或回覆訊息打「查」，我再幫你查核。';
 
 const SYSTEM_PROMPT_DEFAULT = [
   '你是一個在家庭群組裡的溫和事實查核小幫手。',
@@ -155,6 +158,7 @@ function settings() {
     systemPrompt: prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT),
     triggers: splitList(prop('TRIGGERS', TRIGGERS_DEFAULT.join(','))),
     autoMinChars: numProp('AUTO_MIN_CHARS', 200),
+    autoCheck: prop('AUTO_CHECK', '1') !== '0',
     maxReplyChars: numProp('MAX_REPLY_CHARS', 5000),
     maxOutputTokens: numProp('MAX_OUTPUT_TOKENS', 2000),
     maxSearchQueryChars: numProp('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS),
@@ -819,8 +823,10 @@ function handleEventInner(ev) {
     return;
   }
   // 加入群組時打招呼，讓大家知道機器人來了（join 事件有 replyToken，可以回覆）
+  // 主動監控關掉時，打招呼要說清楚：只接受手動觸發，不要承諾會自動查核。
   if (ev.type === 'join') {
-    replyLine(token, JOIN_HELLO, settings());
+    const s = settings();
+    replyLine(token, s.autoCheck ? JOIN_HELLO : JOIN_HELLO_MANUAL, s);
     return;
   }
   // 有人加好友：follow 事件有 replyToken，回用法說明打招呼
@@ -949,6 +955,7 @@ function handleEventInner(ev) {
     // 有字圖片：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
     if (!s.image) return;
     if (isGroup && !isAllowed(groupId, src.userId)) return;
+    if (isGroup && !s.autoCheck) return; // 主動監控關掉時，群組圖片只接受手動觸發（回覆指定查核）
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const imageB64 = downloadLineImage(msg.id);
     if (!imageB64) {
@@ -964,6 +971,7 @@ function handleEventInner(ev) {
     // 影片檔案：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
     if (!s.video) return;
     if (isGroup && !isAllowed(groupId, src.userId)) return;
+    if (isGroup && !s.autoCheck) return; // 主動監控關掉時，群組影片只接受手動觸發（回覆指定查核）
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
     checkVideo(token, msg.id, isGroup ? groupId : src.userId, s);
     return;
@@ -988,6 +996,8 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   if (startsWithTrigger(text, s.triggers)) return true;
   // 1:1 私聊：任何文字都回（方便測試和自己用）
   if (!isGroup) return true;
+  // 群組主動監控關掉時，只接受手動觸發（上面 @ / 觸發詞已經回 true 了）
+  if (!s.autoCheck) return false;
   // 群組自動查核：先看這個人在不在名單
   const groupId = src.type === 'group' ? src.groupId : (src.type === 'room' ? src.roomId : '');
   if (!isAllowed(groupId, src.userId)) return false;
@@ -1119,7 +1129,7 @@ function handlePostback(ev) {
   }
   if (p[1] === 'toggle') {
     const key = p[2];
-    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO' && key !== 'SHOW_CHECKING') return;
+    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO' && key !== 'SHOW_CHECKING' && key !== 'AUTO_CHECK') return;
     const dflt = key === 'SHOW_CHECKING' ? '0' : '1';
     setProp(key, prop(key, dflt) === '1' ? '0' : '1');
     replyFlex(token, panelFlex(settings()));
@@ -1252,6 +1262,7 @@ function panelFlex(s) {
   const quota = lineQuota(); // 本月推播用量，查不到就顯示「查不到」
   return flexBubble('⚙️ 設定', '只有擁有者可以改', [
     flexSection('自動查核', [
+      flexRow('主動監控', s.autoCheck ? '開' : '關', flexBtn('切換', 'panel:toggle:AUTO_CHECK'), s.dark),
       flexRow('字數下限', s.autoMinChars + ' 字', flexBtn('更改', 'panel:num:AUTO_MIN_CHARS'), s.dark),
       flexRow('連結內文抓取', s.fetchLinkText ? '開' : '關', flexBtn('切換', 'panel:toggle:FETCH_LINK_TEXT'), s.dark),
       flexRow('即時搜尋 (Exa)', s.exa ? '開' : '關', flexBtn('切換', 'panel:toggle:EXA'), s.dark),
@@ -2036,6 +2047,7 @@ function replyFlex(replyToken, flex) {
     '主要模型：' + s.model,
     '備用模型：' + s.fallback,
     '字數下限：' + s.autoMinChars + ' 字',
+    '主動監控：' + (s.autoCheck ? '開' : '關'),
     '連結抓取：' + (s.fetchLinkText ? '開' : '關'),
     '即時搜尋：' + (s.exa ? '開' : '關'),
     '有字圖片：' + (s.image ? '開' : '關'),

@@ -383,11 +383,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.2.25', () => {
+t('14. doPost logs Bot version 1.2.26', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.25') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.2.26') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -945,13 +945,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.2.25') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.2.26') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.2.25') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.2.26') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3005,6 +3005,120 @@ t('219. six 4000-char messages: oldest dropped, total stays under the cache limi
   assert(list[0].id === 'm2', 'oldest kept is m2');
   assert(list[4].id === 'm6', 'newest kept is m6');
   assert(!e.logs.some(l => l.indexOf('記最近訊息失敗') !== -1), 'no remember failure');
+});
+
+t('220. group link, auto-monitoring off: silent', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(groupEv({ text: '看看這個 https://example.com/article' }));
+  eq(e.replies.length, 0, 'no auto-check');
+  eq(geminiCalls(e).length, 0, 'no Gemini call');
+});
+
+t('221. group long text, auto-monitoring off: silent', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(groupEv({ text: '這是謠言。'.repeat(60) }));
+  eq(e.replies.length, 0, 'no auto-check');
+  eq(geminiCalls(e).length, 0, 'no Gemini call');
+});
+
+t('222. group link with trigger, auto-monitoring off: still checked', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(groupEv({ text: '?fact https://example.com/article' }));
+  eq(e.replies.length, 1, 'manual trigger still works');
+  eq(geminiCalls(e).length, 1, 'one Gemini call');
+});
+
+t('223. group @mention, auto-monitoring off: still checked', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(groupEv({ message: { type: 'text', text: '@查核小幫手 這個說法是真的嗎', mention: { mentionees: [{ isSelf: true }] } } }));
+  eq(e.replies.length, 1, 'manual @ still works');
+});
+
+t('224. group image, auto-monitoring off: silent', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(groupEv({ message: { type: 'image', id: 'im1' } }));
+  eq(e.replies.length, 0, 'no auto-check');
+  eq(geminiCalls(e).length, 0, 'no Gemini call');
+});
+
+t('225. group video, auto-monitoring off: silent', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(groupEv({ message: { type: 'video', id: 'vid1' } }));
+  eq(e.replies.length, 0, 'no auto-check');
+  eq(geminiCalls(e).length, 0, 'no Gemini call');
+});
+
+t('226. 1:1 text, auto-monitoring off: still checked', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(msgEv({ text: '每天吃大蒜可以治百病嗎' }));
+  eq(e.replies.length, 1, '1:1 is always direct');
+});
+
+t('227. panel toggle flips the auto-monitoring switch', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:AUTO_CHECK' }));
+  eq(e.props.get('AUTO_CHECK'), '0', 'switch off (default was on)');
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('主動監控') !== -1, 'panel row present');
+  e.cache.delete('pb:Uowner:panel:toggle:AUTO_CHECK'); // 模擬 10 秒去重過期，再點一次
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:AUTO_CHECK' }));
+  eq(e.props.get('AUTO_CHECK'), '1', 'switch on again');
+});
+
+t('228. quoted check, auto-monitoring off: still works', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'text', text: '聽說吃大蒜可以治百病' } }));
+  eq(e.replies.length, 0, 'target not auto-checked');
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '@查核小幫手 查', quotedMessageId: 'm1', mention: { mentionees: [{ index: 0, length: 6, userId: 'Ubot', isSelf: true }] } } }));
+  eq(e.replies.length, 1, 'quoted check ran');
+  assert(geminiQuestion(e, 0).indexOf('吃大蒜可以治百病') !== -1, 'checks the target text');
+});
+
+t('229. join greeting, auto-monitoring off: says manual only', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('AUTO_CHECK', '0');
+  e.sb.handleEvent({ type: 'join', replyToken: 'tok-join', source: { type: 'group', groupId: 'C1', userId: 'U1' } });
+  eq(e.replies.length, 1, 'greeting sent');
+  assert(replyTexts(e)[0].indexOf('自動查核') === -1, 'does not promise auto-check: ' + replyTexts(e)[0]);
+  assert(replyTexts(e)[0].indexOf('@ 我') !== -1, 'says to @ the bot: ' + replyTexts(e)[0]);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
