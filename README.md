@@ -92,6 +92,31 @@
     - **Webhook**：開（這是另一個開關，跟第 10 步的 Use webhook 都要開）
     - **自動回應訊息**：**關**。LINE 內建的自動回覆會搶走訊息，機器人就收不到了
 
+## 授權每 7 天過期？把應用程式設成正式版
+
+**症狀：** 機器人本來好好的，大約一週後突然完全沒反應，連每 15 分鐘檢查自己的守望者也停了。重新授權後又好了，但一週後又停。
+
+**原因：** Google 的 OAuth 同意畫面預設是「測試模式」，測試模式的授權 7 天就過期。改成「正式版」就不會再過期。
+
+做法：
+
+1. 到 [Google Cloud Console](https://console.cloud.google.com/)，左上角選你的專案（就是 Apps Script 連結的那個 GCP 專案）
+2. 左邊選單 → **APIs & Services** → **OAuth consent screen**
+3. 先到 **Branding** 頁面，把資料填好才能發布：
+   - App name：`LINE Fact-Check Bot`
+   - User support email：你的 Gmail
+   - Authorized domains：加 `jameslee0623.github.io`（下面兩個網址用的網域）
+   - Homepage URL：`https://jameslee0623.github.io/line-factcheck-bot/`
+   - Privacy policy URL：`https://jameslee0623.github.io/line-factcheck-bot/privacy.html`
+
+   首頁和隱私權頁面已經放在這個專案的 `docs/` 資料夾，用 GitHub Pages 發布。如果你是用自己的 fork，請換成你自己的 GitHub Pages 網址。
+4. 存檔後到 **Audience** 頁面，點 **Publish app**，狀態變成「In production」就可以了
+5. 最後回 Apps Script，隨便執行一個函式（例如 `watchdogCheck`），再授權一次。發布之後的授權就不會再過期
+
+**注意：** 只重新授權、不發布的話，只能再撐 7 天。
+
+如果你的 Apps Script 還沒連結自己的 GCP 專案（用的是預設專案），先在 Apps Script → Project Settings → Google Cloud Platform (GCP) Project 按 **Change project** 連一個，再回來做上面這些。
+
 ## 第五部分：先測試（進群組之前先做）
 
 1. 在 LINE 裡把你的新機器人帳號加為好友。用 LINE 搜尋它的名字，或掃它的 QR code（QR code 在 Official Account Manager 裡可以找到）
@@ -235,6 +260,7 @@ $0。原因：
 | Webhook **Verify（驗證）** 顯示 **302 Found** | 這是正常的，不是你的錯：Apps Script 的 `/exec` 網址一定會回 302（轉到 `script.googleusercontent.com`），LINE 不跟轉址，所以 Verify 永遠不會顯示成功。程式本身有正常執行 — 直接用第五部分的 1:1 測試傳訊息給它，有回覆就代表正常，不用管 Verify 的紅字 |
 | Webhook **Verify（驗證）** 失敗（其他錯誤） | 網址錯了，或 `?token=` 後面那串跟第三部分存的 `WEBHOOK_TOKEN` 不一樣。兩個都檢查一遍再試一次。另外確認部署時的存取權是 **Anyone（所有人）**（第四部分第 4 步） |
 | 機器人完全不回 | 在 Apps Script 裡，點左邊的**時鐘圖示**（Executions，執行紀錄）。如果裡面什麼都沒有，表示訊息根本沒傳到程式——回去檢查 webhook 網址。如果裡面有錯誤訊息，照下面幾列對照 |
+| 機器人每隔一週就停一次 | 授權過期了。看上面的「授權每 7 天過期」一節：把 OAuth 同意畫面設成正式版，再授權一次 |
 | 機器人回：今天問太多了 | 主要模型（一天 20 次）和備用模型（一天 500 次）的免費額度都用完了，明天再試 |
 | 機器人回：查核服務出錯了（503） | Google 那邊暫時太忙，不是額度用完。機器人會等 2 秒再試一次；如果還是這樣，等一下再問一次，通常就好了 |
 | 機器人回：模型名稱可能已退役 | Google 把那個 AI 型號名稱停用了。機器人會在每月 1 號的檢查時自動換成最新的模型，不用你動手。如果等不及，到指令碼屬性改 `GEMINI_MODEL`（第三部分第 9 步），存檔 |
