@@ -70,7 +70,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.0';
+const SCRIPT_VERSION = '1.3.1';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -1195,9 +1195,11 @@ function flexUriBtn(label, uri) {
 function flexRow(label, value, btn, dark) {
   const labelText = { type: 'text', text: label, size: 'sm', flex: 2, gravity: 'center', maxLines: 1 };
   if (dark) labelText.color = '#f0f0f0';
+  // 開關是「關」時用紅色顯示，一眼就能看到哪個功能是關的。
+  const valueColor = value === '關' ? (dark ? '#ff7070' : '#cc0000') : (dark ? '#bbbbbb' : '#888888');
   const c = [
     labelText,
-    { type: 'text', text: value, size: 'sm', color: dark ? '#bbbbbb' : '#888888', flex: 2, wrap: true, gravity: 'center', maxLines: 1 }
+    { type: 'text', text: value, size: 'sm', color: valueColor, flex: 2, wrap: true, gravity: 'center', maxLines: 1 }
   ];
   if (btn) c.push(btn);
   return { type: 'box', layout: 'horizontal', spacing: 'sm', contents: c };

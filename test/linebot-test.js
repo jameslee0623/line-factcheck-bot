@@ -383,11 +383,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.0', () => {
+t('14. doPost logs Bot version 1.3.1', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.0') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.1') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -945,13 +945,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.0') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.1') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.0') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.1') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3119,6 +3119,46 @@ t('229. join greeting, auto-monitoring off: says manual only', () => {
   eq(e.replies.length, 1, 'greeting sent');
   assert(replyTexts(e)[0].indexOf('自動查核') === -1, 'does not promise auto-check: ' + replyTexts(e)[0]);
   assert(replyTexts(e)[0].indexOf('@ 我') !== -1, 'says to @ the bot: ' + replyTexts(e)[0]);
+});
+
+t('230. panel shows OFF in red (dark mode)', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'k');
+  e.props.set('SHOW_CHECKING', '1');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:SHOW_CHECKING' }));
+  eq(e.props.get('SHOW_CHECKING'), '0', 'switch off');
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('#ff7070') !== -1, 'off value is red in dark mode');
+});
+
+t('231. panel shows no red when every switch is on', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'k');
+  e.props.set('SHOW_CHECKING', '1');
+  e.sb.handleEvent(postEv({ data: 'panel:home' }));
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('#ff7070') === -1, 'no red when all on: ' + dump);
+  assert(dump.indexOf('#cc0000') === -1, 'no red when all on: ' + dump);
+});
+
+t('232. panel shows OFF in red (light mode)', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'k');
+  e.props.set('SHOW_CHECKING', '1');
+  e.props.set('DARK_BG', '0');
+  e.sb.handleEvent(postEv({ data: 'panel:home' }));
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('#cc0000') !== -1, 'off value is red in light mode');
+  assert(dump.indexOf('#ff7070') === -1, 'dark red not used in light mode');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
