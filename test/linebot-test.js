@@ -392,11 +392,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.7', () => {
+t('14. doPost logs Bot version 1.3.8', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.7') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.8') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -954,13 +954,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.7') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.8') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.7') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.8') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3431,8 +3431,11 @@ t('252. ?setup with all keys set shows ok everywhere and leaks no key values', (
   e.props.set('EXA_API_KEY', 'SECRET_EXA_XYZ');
   e.props.set('WEBHOOK_TOKEN', 'SECRET_HOOK_XYZ');
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/abc');
+  e.triggers.push({ getHandlerFunction: () => 'watchdogCheck' });
+  e.triggers.push({ getHandlerFunction: () => 'monthlyModelCheck' });
+  e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
   const html = setupHtml(e);
-  assert(html.indexOf('7 / 7 項正常') !== -1, 'all 7 ok: ' + html.slice(0, 400));
+  assert(html.indexOf('9 / 9 項正常') !== -1, 'all 9 ok: ' + html.slice(0, 400));
   ['SECRET_LINE_XYZ', 'SECRET_GEMINI_XYZ', 'SECRET_EXA_XYZ', 'SECRET_HOOK_XYZ'].forEach(function (v) {
     assert(html.indexOf(v) === -1, 'key must not leak: ' + v);
   });
@@ -3502,6 +3505,51 @@ t('258. ?setup shows Healthchecks and webhook token set vs unset', () => {
   e.props.set('WEBHOOK_TOKEN', 'HOOKSECRET9');
   html = setupHtml(e);
   assert(html.indexOf('HOOKSECRET9') === -1, 'webhook token value must not leak');
+});
+
+t('259. ?setup with no triggers shows schedule missing', () => {
+  const e = fresh();
+  const html = setupHtml(e);
+  assert(html.indexOf('排程都不見了') !== -1, 'both triggers missing shown');
+});
+
+t('260. ?setup with fresh watchdog report shows minutes ago', () => {
+  const e = fresh();
+  e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
+  const html = setupHtml(e);
+  assert(html.indexOf('5 分鐘前') !== -1, 'fresh report shown');
+});
+
+t('261. ?setup with stale watchdog report shows hours without report', () => {
+  const e = fresh();
+  e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 21 * 3600000).toISOString());
+  const html = setupHtml(e);
+  assert(html.indexOf('已經 21 小時沒回報') !== -1, 'stale report shown');
+});
+
+t('262. ?setup with no watchdog report yet shows waiting note', () => {
+  const e = fresh();
+  const html = setupHtml(e);
+  assert(html.indexOf('還沒回報過') !== -1, 'never reported shown');
+});
+
+t('263. ?setup shows watchdog failure count in the last-report row', () => {
+  const e = fresh();
+  e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
+  e.props.set('WATCHDOG_FAILS', '2');
+  const html = setupHtml(e);
+  assert(html.indexOf('連續失敗 2 次') !== -1, 'fail count shown');
+});
+
+t('264. watchdogCheck success stamps WATCHDOG_LAST_OK', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.sb.watchdogCheck();
+  const stamp = e.props.get('WATCHDOG_LAST_OK');
+  assert(stamp, 'stamped');
+  const age = Date.now() - Date.parse(stamp);
+  assert(age >= 0 && age < 60000, 'recent stamp: ' + stamp);
+  eq(e.props.get('WATCHDOG_FAILS'), '0', 'fails reset');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

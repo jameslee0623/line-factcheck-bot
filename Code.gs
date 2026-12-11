@@ -41,6 +41,7 @@
  *   PANEL_<ownerId>           — 設定面板的進行狀態（JSON，機器人自己寫）
  *   HEALTHCHECKS_URL          — Healthchecks 的 ping 網址（healthchecks.io 免費申請）；沒設就不 ping
  *   WATCHDOG_FAILS            — 守望者連續失敗次數（機器人自己寫）
+ *   WATCHDOG_LAST_OK          — 守望者上次成功檢查的時間（ISO，機器人自己寫；?setup 看它判斷排程有沒有在跑）
  *
  * === 模型和名單每月檢查 ===
  *   每月 1 號早上 9 點跑一次 monthlyModelCheck（排程不用手動建立，
@@ -74,15 +75,18 @@
  *
  * === 設定檢查 ===
  *   部署網址後面加 ?setup，就看到每一項設定是正常還是有問題
- *   （LINE 權杖、webhook、Gemini 金鑰、Exa、Healthchecks、webhook 密鑰）。
- *   只顯示狀態，不顯示金鑰；部署存在就能開，不用先接好 LINE。
- *   但部署本身還沒建立時也打不開——建立 LINE 帳號、Google Cloud
- *   專案、發佈同意畫面那幾步，還是要照 README 走。
+ *   （LINE 權杖、webhook、排程、守望者最後回報、Gemini 金鑰、Exa、
+ *   Healthchecks、webhook 密鑰）。只顯示狀態，不顯示金鑰；部署存在
+ *   就能開，不用先接好 LINE。但部署本身還沒建立時也打不開——
+ *   建立 LINE 帳號、Google Cloud 專案、發佈同意畫面那幾步，
+ *   還是要照 README 走。
+ *   注意：這一頁只檢查設定，不檢查授權有沒有過期。授權過期時
+ *   排程不會跑，「守望者最後回報」會一直變舊——那才是停機的訊號。
  */
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.7';
+const SCRIPT_VERSION = '1.3.8';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -169,6 +173,13 @@ function escHtml(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// 幾分鐘前寫成「5 分鐘」「2 小時 5 分鐘」「3 天 2 小時」。
+function agoText(min) {
+  if (min < 60) return Math.floor(min) + ' 分鐘';
+  if (min < 60 * 24) return Math.floor(min / 60) + ' 小時' + (Math.floor(min % 60) ? ' ' + Math.floor(min % 60) + ' 分鐘' : '');
+  return Math.floor(min / (60 * 24)) + ' 天' + (Math.floor(min / 60 % 24) ? ' ' + Math.floor(min / 60 % 24) + ' 小時' : '');
+}
+
 // ---------- 設定檢查頁 ----------
 // 開部署網址 + ?setup（例如 https://script.google.com/macros/s/…/exec?setup）
 // 就看到每一項設定是正常還是有問題，部署好但機器人不回時先看這裡。
@@ -234,7 +245,36 @@ function setupPage() {
       row('Webhook', 'bad', '連不上 LINE：' + err);
     }
   }
-  // 4. Gemini 金鑰：用現成的 listModels 檢查，不花生成額度。
+  // 4. 排程：守望者和每月檢查的觸發器還在不在（授權過期或誤刪會讓它們停掉）。
+  var wdOn = watchdogExists();
+  var moOn = triggerExists();
+  if (wdOn && moOn) {
+    row('排程', 'ok', '守望者每 15 分鐘 · 每月檢查每月 1 號');
+  } else if (!wdOn && !moOn) {
+    row('排程', 'bad', '守望者和每月檢查的排程都不見了——打開設定面板就會重建');
+  } else if (!wdOn) {
+    row('排程', 'bad', '守望者排程不見了——打開設定面板就會重建');
+  } else {
+    row('排程', 'warn', '每月檢查排程不見了——打開設定面板就會重建');
+  }
+  // 5. 守望者最後回報：上次成功檢查是多久以前。排程存在但授權停了，
+  // 觸發器不會跑，這個時間就會一直變舊——12 月 10 日那次停機就是這樣。
+  var lastOk = prop('WATCHDOG_LAST_OK', '');
+  var fails = numProp('WATCHDOG_FAILS', 0);
+  var failNote = fails > 0 ? '（備用模型連續失敗 ' + fails + ' 次）' : '';
+  if (!lastOk) {
+    row('守望者最後回報', 'warn', '還沒回報過（部署後等 15 分鐘）' + failNote);
+  } else {
+    var ageMin = (Date.now() - Date.parse(lastOk)) / 60000;
+    if (isNaN(ageMin) || ageMin < 0) {
+      row('守望者最後回報', 'warn', '回報時間看不懂：' + lastOk + failNote);
+    } else if (ageMin <= 30) {
+      row('守望者最後回報', 'ok', agoText(ageMin) + '前' + failNote);
+    } else {
+      row('守望者最後回報', 'bad', '已經 ' + agoText(ageMin) + '沒回報——排程或授權可能停了' + failNote);
+    }
+  }
+  // 6. Gemini 金鑰：用現成的 listModels 檢查，不花生成額度。
   if (!prop('GEMINI_API_KEY', '')) {
     row('Gemini 金鑰', 'bad', '未設定 GEMINI_API_KEY');
   } else if (listModels() !== null) {
@@ -242,7 +282,7 @@ function setupPage() {
   } else {
     row('Gemini 金鑰', 'bad', '無效或連不上（列出模型失敗）');
   }
-  // 5. Exa 搜尋：沒設也能回答，只查有沒有設、有沒有效。測一次花一次搜尋額度。
+  // 7. Exa 搜尋：沒設也能回答，只查有沒有設、有沒有效。測一次花一次搜尋額度。
   if (prop('EXA', '1') === '0') {
     row('Exa 搜尋', 'warn', '已關閉（沒開也沒關係，仍可回答）');
   } else if (!prop('EXA_API_KEY', '')) {
@@ -264,10 +304,10 @@ function setupPage() {
       row('Exa 搜尋', 'bad', '連不上 Exa：' + err);
     }
   }
-  // 6. Healthchecks：只看有沒有設，這裡不 ping（ping 會假裝機器人還活著）。
+  // 8. Healthchecks：只看有沒有設，這裡不 ping（ping 會假裝機器人還活著）。
   row('Healthchecks', prop('HEALTHCHECKS_URL', '') ? 'ok' : 'warn',
     prop('HEALTHCHECKS_URL', '') ? '已設定' : '未設定（沒有外部監控）');
-  // 7. Webhook 密鑰：只看有沒有設，絕對不顯示它的值。
+  // 9. Webhook 密鑰：只看有沒有設，絕對不顯示它的值。
   row('Webhook 密鑰', prop('WEBHOOK_TOKEN', '') ? 'ok' : 'warn',
     prop('WEBHOOK_TOKEN', '') ? '已設定' : '未設定（webhook 沒有驗證，知道網址的人能偽造呼叫）');
   var okCount = 0;
@@ -1760,6 +1800,7 @@ function watchdogCheck() {
   }
   if (verifyModel(s.fallback, key)) {
     setProp('WATCHDOG_FAILS', '0');
+    setProp('WATCHDOG_LAST_OK', new Date().toISOString());
     return;
   }
   const fails = numProp('WATCHDOG_FAILS', 0) + 1;
