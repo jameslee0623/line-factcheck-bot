@@ -383,11 +383,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.2', () => {
+t('14. doPost logs Bot version 1.3.3', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.2') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.3') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -945,13 +945,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.2') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.3') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.2') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.3') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3172,6 +3172,70 @@ t('233. V5 prompt: verdict first, five verdicts, farm-article nuance, emoji', ()
   assert(p.indexOf('🔍 尚無足夠證據') !== -1, 'not-enough-evidence verdict present');
   assert(p.indexOf('農場文不一定是假消息') !== -1, 'farm-article nuance present');
   assert(p.indexOf('表情符號') !== -1, 'emoji rule present');
+});
+
+t('234. answer char limit: default 600 in the prompt', () => {
+  const e = fresh();
+  const s = e.sb.settings();
+  eq(s.maxAnswerChars, 600, 'default 600');
+  eq(s.maxSources, 8, 'default 8 sources');
+  assert(s.systemPrompt.indexOf('不要超過 600 字') !== -1, 'prompt has 600: ' + s.systemPrompt);
+});
+
+t('235. answer char limit: panel value goes into the prompt', () => {
+  const e = fresh();
+  e.props.set('MAX_ANSWER_CHARS', '300');
+  const s = e.sb.settings();
+  eq(s.maxAnswerChars, 300, '300 read');
+  assert(s.systemPrompt.indexOf('不要超過 300 字') !== -1, 'prompt has 300: ' + s.systemPrompt);
+  assert(s.systemPrompt.indexOf('{ANSWER_LIMIT}') === -1, 'placeholder replaced');
+  // 自訂提示詞沒有記號時，面板數字不影響它
+  e.props.set('SYSTEM_PROMPT', '你是嚴格的查核員，只說實話。');
+  eq(e.sb.settings().systemPrompt, '你是嚴格的查核員，只說實話。', 'custom prompt untouched');
+});
+
+t('236. MAX_SOURCES=2 caps both the search lines and the source list', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', EXA_API_KEY: 'exa-test' });
+  e.props.set('MAX_SOURCES', '2');
+  e.state.exa = { results: [
+    { title: '雞蛋膽固醇迷思', url: 'https://example.com/egg', text: '一天一顆蛋對健康成人沒有問題。' },
+    { title: '博田國際健康管理中心', url: 'https://wellness.parkonehealth.tw/cholesterol', text: '膽固醇要注意飽和脂肪。' },
+    { title: '東元綜合醫院', url: 'https://www.tyh.com.tw/health/f20.html', text: '蛋的烹調方式很重要。' },
+    { title: '衛福部國民健康署', url: 'https://www.hpa.gov.tw/Pages/Detail.aspx?nodeid=1425&pid=15180', text: '水煮蛋是好的選擇。' },
+  ] };
+  e.state.gemini = () => e.resp(200, e.geminiOk('答案是這樣[1, 2]。', []));
+  e.sb.handleEvent(msgEv({ text: '查 每天吃雞蛋對膽固醇有影響嗎' }));
+  const reply = replyTexts(e)[0];
+  assert(reply.indexOf('https://example.com/egg [1]') !== -1, '[1] in list: ' + reply);
+  assert(reply.indexOf('https://wellness.parkonehealth.tw/cholesterol [2]') !== -1, '[2] in list: ' + reply);
+  assert(reply.indexOf('[3]') === -1, 'no [3] in reply: ' + reply);
+  const q = geminiQuestion(e);
+  assert(q.indexOf('東元綜合醫院') === -1, 'Gemini never saw the 3rd source: ' + q);
+  assert(q.indexOf('衛福部國民健康署') === -1, 'Gemini never saw the 4th source: ' + q);
+});
+
+t('237. panel number change saves MAX_ANSWER_CHARS, out of range rejected', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
+  e.sb.handleEvent(postEv({ data: 'panel:num:MAX_ANSWER_CHARS' }));
+  e.sb.handleEvent(msgEv({ text: '50' }));
+  eq(e.props.get('MAX_ANSWER_CHARS') || '', '', '50 below 100 rejected');
+  e.sb.handleEvent(msgEv({ text: '300' }));
+  eq(e.props.get('MAX_ANSWER_CHARS'), '300', 'saved 300');
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('回答字數上限') !== -1, 'panel row present');
+  assert(dump.indexOf('資料來源數量') !== -1, 'sources row present');
+});
+
+t('238. panel number change saves MAX_SOURCES, out of range rejected', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
+  e.sb.handleEvent(postEv({ data: 'panel:num:MAX_SOURCES' }));
+  e.sb.handleEvent(msgEv({ text: '9' }));
+  eq(e.props.get('MAX_SOURCES') || '', '', '9 above 8 rejected');
+  e.sb.handleEvent(msgEv({ text: '3' }));
+  eq(e.props.get('MAX_SOURCES'), '3', 'saved 3');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

@@ -21,6 +21,8 @@
  *   MAX_REPLY_CHARS           — 回覆字數上限（預設 5000；LINE 單則訊息上限就是 5000，設滿才不會在來源清單中間被切斷）
  *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 2000 tokens；600 字回答 + 8 條長網址來源約 2100 字，1200 不夠）
  *   MAX_SEARCH_QUERY_CHARS      — 搜尋問題上限（預設 500 字；超過時先濃縮成摘要再搜）
+ *   MAX_ANSWER_CHARS            — 查核回答正文上限（預設 600 字；只對預設提示詞有效，自己改過提示詞就不受這個控制）
+ *   MAX_SOURCES                 — 附在回答後面的資料來源數量（預設 8 則；搜尋結果和清單都用同一個數，編號才不會對不上）
  *   FETCH_LINK_TEXT           — 1=抓取連結內文再查核，0=只傳連結（預設 1）
  *   IMAGE                     — 1=有字圖片查核（1:1 和群組用同一個開關），0=不查（預設 1）
  *   VIDEO                     — 1=影片檔案查核（1:1 和群組用同一個開關），0=不查（預設 1）；影片連結只查 YouTube
@@ -70,7 +72,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.2';
+const SCRIPT_VERSION = '1.3.3';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -112,7 +114,7 @@ const SYSTEM_PROMPT_DEFAULT = [
   '適當使用表情符號讓回覆更生動，例如重點前面加符號，但不要每一句都加，保持自然。',
   '用搜尋到的資料查核，不要只憑記憶；每個關鍵說法都要有來源，內文用 [1]、[2] 這種編號標來源；不要自己寫「資料來源：」清單，機器人會附上真正的清單；沒有搜尋結果時不要編造來源連結，而且內文不要寫 [1]、[2] 這種編號，直接回答就好。',
   '來源有標可信度等級：優先採用官方／權威來源（政府機關、醫院、大學），其次是主流媒體；一般網站只能當參考，不能當作唯一依據；如果不同來源說法不一致，要直接說出來，不要只挑一種講。',
-  '回答要簡短，重點清楚，不要超過 600 字。',
+  '回答要簡短，重點清楚，不要超過 {ANSWER_LIMIT} 字。',
   '如果查不到可靠資料，就說查不到，不要硬編答案。'
 ].join('\n');
 
@@ -155,16 +157,21 @@ function doGet() {
 // ---------- 設定 ----------
 // 每次收到訊息都重讀屬性，所以面板改設定立刻生效，不用重新部署。
 function settings() {
+  // 回答字數上限會代入提示詞裡的 {ANSWER_LIMIT}（自己改過提示詞就沒有這個記號，
+  // 那時面板的數字不影響自訂提示詞）。
+  const answerChars = numProp('MAX_ANSWER_CHARS', 600);
   return {
     model: prop('GEMINI_MODEL', 'gemini-3.8-flash'),
     fallback: prop('GEMINI_MODEL_FALLBACK', 'gemini-3.5-flash-lite'),
-    systemPrompt: prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT),
+    systemPrompt: prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT).split('{ANSWER_LIMIT}').join(String(answerChars)),
     triggers: splitList(prop('TRIGGERS', TRIGGERS_DEFAULT.join(','))),
     autoMinChars: numProp('AUTO_MIN_CHARS', 200),
     autoCheck: prop('AUTO_CHECK', '1') !== '0',
     maxReplyChars: numProp('MAX_REPLY_CHARS', 5000),
     maxOutputTokens: numProp('MAX_OUTPUT_TOKENS', 2000),
     maxSearchQueryChars: numProp('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS),
+    maxAnswerChars: answerChars,
+    maxSources: numProp('MAX_SOURCES', 8),
     fetchLinkText: prop('FETCH_LINK_TEXT', '1') !== '0',
     image: prop('IMAGE', '1') !== '0',
     video: prop('VIDEO', '1') !== '0',
@@ -1077,7 +1084,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (st.step === 'await_number') {
     const n = parseInt(text, 10);
-    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000] };
+    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000], MAX_ANSWER_CHARS: [100, 2000], MAX_SOURCES: [1, 8] };
     const lim = limits[st.key] || [0, 10000];
     if (isNaN(n) || n < lim[0] || n > lim[1]) {
       replyLine(token, '請傳送 ' + lim[0] + ' 到 ' + lim[1] + ' 之間的數字，或傳送「取消」離開。', s);
@@ -1140,14 +1147,18 @@ function handlePostback(ev) {
   }
   if (p[1] === 'num') {
     const key = p[2];
-    if (key !== 'AUTO_MIN_CHARS' && key !== 'MAX_REPLY_CHARS' && key !== 'MAX_OUTPUT_TOKENS' && key !== 'MAX_SEARCH_QUERY_CHARS') return;
+    if (key !== 'AUTO_MIN_CHARS' && key !== 'MAX_REPLY_CHARS' && key !== 'MAX_OUTPUT_TOKENS' && key !== 'MAX_SEARCH_QUERY_CHARS' && key !== 'MAX_ANSWER_CHARS' && key !== 'MAX_SOURCES') return;
     savePanelState(userId, { step: 'await_number', key: key });
     const cur = key === 'AUTO_MIN_CHARS' ? String(s.autoMinChars)
       : key === 'MAX_REPLY_CHARS' ? String(s.maxReplyChars)
-      : key === 'MAX_OUTPUT_TOKENS' ? String(s.maxOutputTokens) : String(s.maxSearchQueryChars);
+      : key === 'MAX_OUTPUT_TOKENS' ? String(s.maxOutputTokens)
+      : key === 'MAX_ANSWER_CHARS' ? String(s.maxAnswerChars)
+      : key === 'MAX_SOURCES' ? String(s.maxSources) : String(s.maxSearchQueryChars);
     const hint = key === 'AUTO_MIN_CHARS' ? '例如：200'
       : key === 'MAX_REPLY_CHARS' ? 'LINE 上限 5000，例如：5000'
-      : key === 'MAX_OUTPUT_TOKENS' ? '例如：2000' : '例如：500';
+      : key === 'MAX_OUTPUT_TOKENS' ? '例如：2000'
+      : key === 'MAX_ANSWER_CHARS' ? '例如：600'
+      : key === 'MAX_SOURCES' ? '1 到 8，例如：8' : '例如：500';
     replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark));
     return;
   }
@@ -1287,7 +1298,9 @@ function panelFlex(s) {
       flexRow('選擇群組', groupCount ? groupCount + ' 個群組' : '還沒有群組記錄', flexBtn('選擇群組', 'panel:groups'), s.dark),
       flexRow('回覆長度上限', s.maxReplyChars + ' 字', flexBtn('更改', 'panel:num:MAX_REPLY_CHARS'), s.dark),
       flexRow('回答長度上限', s.maxOutputTokens + ' tokens', flexBtn('更改', 'panel:num:MAX_OUTPUT_TOKENS'), s.dark),
-      flexRow('搜尋問題上限', s.maxSearchQueryChars + ' 字', flexBtn('更改', 'panel:num:MAX_SEARCH_QUERY_CHARS'), s.dark)
+      flexRow('搜尋問題上限', s.maxSearchQueryChars + ' 字', flexBtn('更改', 'panel:num:MAX_SEARCH_QUERY_CHARS'), s.dark),
+      flexRow('回答字數上限', s.maxAnswerChars + ' 字', flexBtn('更改', 'panel:num:MAX_ANSWER_CHARS'), s.dark),
+      flexRow('資料來源數量', s.maxSources + ' 則', flexBtn('更改', 'panel:num:MAX_SOURCES'), s.dark)
     ], s.dark),
     flexSep(),
     flexSection('顯示', [
@@ -1655,8 +1668,9 @@ function formatSourceList(items) {
 
 // 附上真正的來源清單：編號和給 Gemini 看的搜尋結果編號一致，
 // 這樣內文的 [1]、[2] 一定找得到。沒有真正的來源就不附（也不編）。
-function attachSources(text, items) {
-  items = items || [];
+// 數量是面板設定：超過就只取前面幾則（沒有搜尋時 Gemini 自己附的來源也一樣）。
+function attachSources(text, items, limit) {
+  items = (items || []).slice(0, limit || (items || []).length);
   if (!items.length) return text;
   return stripModelSources(text) + '\n\n資料來源：\n' + formatSourceList(items);
 }
@@ -1727,6 +1741,10 @@ function askGemini(question, media, s, searchQuery) {
     const beforeDeny = searchItems.length;
     searchItems = searchItems.filter(function (r) { return !isDenylisted(r.url); });
     if (searchItems.length < beforeDeny) console.log('已過濾 ' + (beforeDeny - searchItems.length) + ' 則不可靠來源');
+    // 資料來源數量是面板設定：先過濾再切，給 Gemini 看的編號和最後附的清單
+    // 用同一組來源，內文的 [N] 才不會指到清單裡沒有的來源。
+    const maxSrc = s.maxSources || SEARCH_MAX_RESULTS;
+    if (searchItems.length > maxSrc) searchItems = searchItems.slice(0, maxSrc);
     if (searchItems.length) {
       const lines = searchItems.map(function (r, i) {
         return (i + 1) + '. ' + tierLabel(sourceTier(r.url)) + ' ' + r.title + '\n' + r.url + '\n' + r.content;
@@ -1737,14 +1755,14 @@ function askGemini(question, media, s, searchQuery) {
   }
 
   const res = callGeminiModel(primary, key, q, media, s, !searched);
-  if (res.ok) return attachSources(res.text, searched ? searchItems : res.sources);
+  if (res.ok) return attachSources(res.text, searched ? searchItems : res.sources, s.maxSources);
 
   // 可以換備用模型試試的錯誤：429（額度用完）、404（型號退役）、5xx（Google 那邊暫時出錯）、0（連不上或回應壞掉）
   const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code >= 500;
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
     const res2 = callGeminiModel(fallback, key, q, media, s, !searched);
-    if (res2.ok) return attachSources(res2.text, searched ? searchItems : res2.sources);
+    if (res2.ok) return attachSources(res2.text, searched ? searchItems : res2.sources, s.maxSources);
     return friendlyGeminiError(res2.code, res2.body, fallback);
   }
   return friendlyGeminiError(res.code, res.body, primary);
@@ -2061,6 +2079,8 @@ function replyFlex(replyToken, flex) {
     '群組查詢中提示：' + (s.showChecking ? '開' : '關'),
     '本月推播用量：' + (quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : quota.used + ' / ' + quota.limit + ' 則') : '查不到'),
     '回覆上限：' + s.maxReplyChars + ' 字',
+    '回答字數上限：' + s.maxAnswerChars + ' 字',
+    '資料來源數量：' + s.maxSources + ' 則',
     '版本：' + SCRIPT_VERSION,
     '每月檢查：' + (triggerExists() ? '已排程' : '未排程'),
     '守望者：' + (watchdogExists() ? '已排程' : '未排程'),
