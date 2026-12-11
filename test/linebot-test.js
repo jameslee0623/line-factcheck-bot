@@ -383,11 +383,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.4', () => {
+t('14. doPost logs Bot version 1.3.5', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.4') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.5') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -945,13 +945,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.4') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.5') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.4') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.5') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1103,7 +1103,7 @@ t('78. Exa key set -> search first, Gemini without Google Search tool', () => {
   const tq = JSON.parse(exaCalls(e)[0].opts.payload);
   assert(tq.query.indexOf('吃大蒜可以治百病') !== -1, 'searches the question');
   eq(tq.type, 'auto', 'auto search type');
-  eq(tq.numResults, 8, '8 results');
+  eq(tq.numResults, 10, '10 results');
   eq(tq.userLocation, 'TW', 'Taiwan location');
   assert(tq.contents && tq.contents.highlights === true, 'highlights requested');
   eq(geminiCalls(e).length, 1, 'one Gemini call, no retry');
@@ -1342,12 +1342,12 @@ t('96. search results carry tier labels into the Gemini question', () => {
   assert(q.indexOf('【一般網站，僅供參考】') !== -1, 'tier 3 label');
 });
 
-t('97. Exa asks for 8 results', () => {
+t('97. Exa asks for 10 results', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', EXA_API_KEY: 'exa-test' });
   e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
   const tq = JSON.parse(exaCalls(e)[0].opts.payload);
-  eq(tq.numResults, 8, '8 results');
+  eq(tq.numResults, 10, '10 results');
 });
 
 t('98. isChinaTopic: China keywords, and only those', () => {
@@ -3232,10 +3232,10 @@ t('238. panel number change saves MAX_SOURCES, out of range rejected', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   e.sb.handleEvent(postEv({ data: 'panel:num:MAX_SOURCES' }));
-  e.sb.handleEvent(msgEv({ text: '9' }));
-  eq(e.props.get('MAX_SOURCES') || '', '', '9 above 8 rejected');
-  e.sb.handleEvent(msgEv({ text: '3' }));
-  eq(e.props.get('MAX_SOURCES'), '3', 'saved 3');
+  e.sb.handleEvent(msgEv({ text: '11' }));
+  eq(e.props.get('MAX_SOURCES') || '', '', '11 above 10 rejected');
+  e.sb.handleEvent(msgEv({ text: '10' }));
+  eq(e.props.get('MAX_SOURCES'), '10', 'saved 10');
 });
 
 t('239. SHOW_SOURCES off hides the list and strips [N] markers', () => {

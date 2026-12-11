@@ -75,7 +75,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.4';
+const SCRIPT_VERSION = '1.3.5';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -433,9 +433,9 @@ function linkEnrichment(url, s, messageText) {
   return { extra: '\n\n連結內文：\n' + page, searchText: bare ? page : '' };
 }
 
-// 每次搜尋拿幾個結果：8 個比 5 個多，模型可以交叉比對；
-// Exa 一次搜尋約 $0.007，不管幾個結果（前 10 個都含在基本價裡）；來源清單 8 則還是遠在 5000 字回覆上限內。
-const SEARCH_MAX_RESULTS = 8;
+// 每次搜尋拿幾個結果：10 個是 Exa 基本價含的上限，模型可以交叉比對；
+// Exa 一次搜尋約 $0.007，不管幾個結果（前 10 個都含在基本價裡）；來源清單 10 則還是遠在 5000 字回覆上限內。
+const SEARCH_MAX_RESULTS = 10;
 
 // ---------- 來源可信度分級 ----------
 // 只看網域，不看內容。第 1 級：官方和權威機構；第 2 級：主流媒體和參考資料；
@@ -1100,7 +1100,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (st.step === 'await_number') {
     const n = parseInt(text, 10);
-    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000], MAX_ANSWER_CHARS: [100, 2000], MAX_SOURCES: [1, 8], REMEMBER_HOURS: [1, 6], REMEMBER_COUNT: [5, 50] };
+    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000], MAX_ANSWER_CHARS: [100, 2000], MAX_SOURCES: [1, 10], REMEMBER_HOURS: [1, 6], REMEMBER_COUNT: [5, 50] };
     const lim = limits[st.key] || [0, 10000];
     if (isNaN(n) || n < lim[0] || n > lim[1]) {
       replyLine(token, '請傳送 ' + lim[0] + ' 到 ' + lim[1] + ' 之間的數字，或傳送「取消」離開。', s);
@@ -1176,7 +1176,7 @@ function handlePostback(ev) {
       : key === 'MAX_REPLY_CHARS' ? 'LINE 上限 5000，例如：5000'
       : key === 'MAX_OUTPUT_TOKENS' ? '例如：2000'
       : key === 'MAX_ANSWER_CHARS' ? '例如：600'
-      : key === 'MAX_SOURCES' ? '1 到 8，例如：8'
+      : key === 'MAX_SOURCES' ? '1 到 10，例如：10'
       : key === 'REMEMBER_HOURS' ? '1 到 6，例如：6'
       : key === 'REMEMBER_COUNT' ? '5 到 50，例如：20' : '例如：500';
     replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark));
