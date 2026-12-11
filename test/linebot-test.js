@@ -206,8 +206,14 @@ function fresh() {
       }),
     },
     ContentService: {
-      MimeType: { TEXT: 'text', HTML: 'text/html' },
+      // ContentService 只有 TEXT 等純文字，沒有 HTML——HTML 頁面要用 HtmlService，
+      // 不然瀏覽器顯示的是原始碼。不要再把 HTML 加回這裡。
+      MimeType: { TEXT: 'text' },
       createTextOutput: (s) => ({ setMimeType: () => ({ getContent: () => s }) }),
+    },
+    // HtmlService 回傳的東西標 isHtml，測試用它確認 ?setup 真的是 HTML 頁面，不是純文字。
+    HtmlService: {
+      createHtmlOutput: (s) => ({ isHtml: true, getContent: () => s }),
     },
     Utilities: { base64Encode: (b) => Buffer.from(b).toString('base64'), sleep: (ms) => { sleeps.push(ms); } },
   };
@@ -392,11 +398,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.8', () => {
+t('14. doPost logs Bot version 1.3.9', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.8') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.9') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -954,13 +960,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.8') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.9') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.8') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.9') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3550,6 +3556,14 @@ t('264. watchdogCheck success stamps WATCHDOG_LAST_OK', () => {
   const age = Date.now() - Date.parse(stamp);
   assert(age >= 0 && age < 60000, 'recent stamp: ' + stamp);
   eq(e.props.get('WATCHDOG_FAILS'), '0', 'fails reset');
+});
+
+t('265. ?setup returns a real HTML page, not plain text', () => {
+  const e = fresh();
+  const out = e.sb.doGet({ parameter: { setup: '' } });
+  assert(out.isHtml === true, '?setup must be served by HtmlService, or the browser shows raw code');
+  assert(out.getContent().indexOf('<table>') !== -1, 'page has a table');
+  eq(e.sb.doGet().getContent(), 'LINE 查核機器人運作中', 'plain doGet still text');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

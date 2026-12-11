@@ -86,7 +86,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.8';
+const SCRIPT_VERSION = '1.3.9';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -329,7 +329,9 @@ function setupPage() {
     html += '<tr><td>' + escHtml(r.name) + '</td><td class="' + r.level + '">' + icon[r.level] + '</td><td>' + escHtml(r.detail) + '</td></tr>';
   });
   html += '</table><p>這個頁面只顯示狀態，不會顯示任何金鑰。部署網址後面加 ?setup 就能打開。</p></body></html>';
-  return ContentService.createTextOutput(html).setMimeType(ContentService.MimeType.HTML);
+  // 一定要用 HtmlService 回。ContentService 沒有 HTML，只能回純文字——
+  // 用它回這個頁面，瀏覽器會直接顯示原始碼（1.3.7/1.3.8 就是這樣壞的）。
+  return HtmlService.createHtmlOutput(html);
 }
 
 // ---------- 設定 ----------
