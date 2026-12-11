@@ -86,7 +86,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.9';
+const SCRIPT_VERSION = '1.3.10';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -316,11 +316,11 @@ function setupPage() {
   var html = '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<title>查核機器人設定檢查</title><style>' +
-    'body{font-family:sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#222}' +
+    'body{font-family:sans-serif;max-width:640px;margin:24px auto;padding:0 16px;background:#1e1e1e;color:#e0e0e0}' +
     'table{border-collapse:collapse;width:100%}' +
-    'td,th{border:1px solid #ccc;padding:8px;text-align:left;vertical-align:top}' +
-    'th{background:#f0f0f0}' +
-    '.bad{color:#c00}.warn{color:#a60}.ok{color:#080}' +
+    'td,th{border:1px solid #444;padding:8px;text-align:left;vertical-align:top}' +
+    'th{background:#2d2d2d}' +
+    '.bad{color:#ff7070}.warn{color:#ffb340}.ok{color:#7dd87d}' +
     '</style></head><body>' +
     '<h1>查核機器人設定檢查</h1>' +
     '<p>' + okCount + ' / ' + rows.length + ' 項正常</p>' +
