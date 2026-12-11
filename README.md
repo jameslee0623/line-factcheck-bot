@@ -262,6 +262,7 @@ $0。原因：
 
 | 發生什麼事 | 怎麼辦 |
 |---|---|
+| 不知道是哪一步出問題 | 打開部署網址，後面加 `?setup`（例如 `https://script.google.com/macros/s/…/exec?setup`），會列出每一項設定是正常還是有問題：LINE 權杖、webhook、Gemini 金鑰、Exa、Healthchecks、webhook 密鑰。只顯示狀態，不會顯示金鑰。部署存在就能開，不用先接好 LINE |
 | Webhook **Verify（驗證）** 顯示 **302 Found** | 這是正常的，不是你的錯：Apps Script 的 `/exec` 網址一定會回 302（轉到 `script.googleusercontent.com`），LINE 不跟轉址，所以 Verify 永遠不會顯示成功。程式本身有正常執行 — 直接用第五部分的 1:1 測試傳訊息給它，有回覆就代表正常，不用管 Verify 的紅字 |
 | Webhook **Verify（驗證）** 失敗（其他錯誤） | 網址錯了，或 `?token=` 後面那串跟第三部分存的 `WEBHOOK_TOKEN` 不一樣。兩個都檢查一遍再試一次。另外確認部署時的存取權是 **Anyone（所有人）**（第四部分第 4 步） |
 | 機器人完全不回 | 在 Apps Script 裡，點左邊的**時鐘圖示**（Executions，執行紀錄）。如果裡面什麼都沒有，表示訊息根本沒傳到程式——回去檢查 webhook 網址。如果裡面有錯誤訊息，照下面幾列對照 |

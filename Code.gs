@@ -71,11 +71,18 @@
  *   1:1 私聊：任何文字都回（方便測試）；有字圖片和影片也可以。
  *   設定面板：1:1 傳送「設定」「setting」「settings」（整則訊息只有這幾個字），只有擁有者可以用。
  *   影片檔案可以查（20MB 以下，大約 1 分鐘的 720p 影片）；影片連結只查 YouTube（抓字幕稿），其他平台不查。
+ *
+ * === 設定檢查 ===
+ *   部署網址後面加 ?setup，就看到每一項設定是正常還是有問題
+ *   （LINE 權杖、webhook、Gemini 金鑰、Exa、Healthchecks、webhook 密鑰）。
+ *   只顯示狀態，不顯示金鑰；部署存在就能開，不用先接好 LINE。
+ *   但部署本身還沒建立時也打不開——建立 LINE 帳號、Google Cloud
+ *   專案、發佈同意畫面那幾步，還是要照 README 走。
  */
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.6';
+const SCRIPT_VERSION = '1.3.7';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -153,8 +160,136 @@ function textOut(s) {
   return ContentService.createTextOutput(s).setMimeType(ContentService.MimeType.TEXT);
 }
 
-function doGet() {
+function doGet(e) {
+  if (e && e.parameter && e.parameter.setup !== undefined) return setupPage();
   return textOut('LINE 查核機器人運作中');
+}
+
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// ---------- 設定檢查頁 ----------
+// 開部署網址 + ?setup（例如 https://script.google.com/macros/s/…/exec?setup）
+// 就看到每一項設定是正常還是有問題，部署好但機器人不回時先看這裡。
+// 這個頁面只顯示狀態，不會顯示任何金鑰；也不用先接好 LINE 才能看，
+// 只要部署存在就能開。但部署本身還沒建立時，當然也打不開。
+function setupPage() {
+  const rows = [];
+  function row(name, level, detail) { rows.push({ name: name, level: level, detail: detail }); }
+  // 1. 部署本身：頁面能打開，就表示部署還活著。
+  var ownUrl = '';
+  try { ownUrl = ScriptApp.getService().getUrl(); } catch (err) { ownUrl = ''; }
+  row('部署', 'ok', '版本 ' + SCRIPT_VERSION + (ownUrl ? ' · ' + ownUrl : ''));
+  // 2. LINE 權杖：有沒有設、LINE 認不認。
+  const lineToken = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  var lineOk = false;
+  if (!lineToken) {
+    row('LINE 權杖', 'bad', '未設定 LINE_CHANNEL_ACCESS_TOKEN');
+  } else {
+    try {
+      const info = UrlFetchApp.fetch(LINE_API_BASE + 'info', {
+        method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
+      });
+      if (info.getResponseCode() === 200) {
+        lineOk = true;
+        var botName = '';
+        try { botName = JSON.parse(info.getContentText()).displayName || ''; } catch (e) { botName = ''; }
+        row('LINE 權杖', 'ok', '有效' + (botName ? '（' + botName + '）' : ''));
+      } else if (info.getResponseCode() === 401) {
+        row('LINE 權杖', 'bad', '無效，LINE 回 401，請換一個正確的權杖');
+      } else {
+        row('LINE 權杖', 'bad', 'LINE 回 ' + info.getResponseCode());
+      }
+    } catch (err) {
+      row('LINE 權杖', 'bad', '連不上 LINE：' + err);
+    }
+  }
+  // 3. Webhook：LINE 那邊設的網址是不是指到這個部署。
+  if (!lineOk) {
+    row('Webhook', 'warn', '無法檢查，先修好上面的 LINE 權杖');
+  } else {
+    try {
+      const wh = UrlFetchApp.fetch(LINE_API_BASE + 'channel/webhook/endpoint', {
+        method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
+      });
+      if (wh.getResponseCode() !== 200) {
+        row('Webhook', 'bad', 'LINE 回 ' + wh.getResponseCode());
+      } else {
+        const data = JSON.parse(wh.getContentText());
+        const endpoint = data.endpoint || '';
+        if (!endpoint) {
+          row('Webhook', 'bad', 'LINE 沒有設定 webhook 網址');
+        } else if (data.active === false) {
+          row('Webhook', 'bad', 'webhook 已停用（active 為 false）');
+        } else if (ownUrl && endpoint.indexOf(ownUrl) === 0) {
+          row('Webhook', 'ok', '已設定，指到這個部署');
+        } else if (!ownUrl) {
+          row('Webhook', 'ok', '已設定：' + endpoint);
+        } else {
+          row('Webhook', 'bad', '指到別的網址：' + endpoint);
+        }
+      }
+    } catch (err) {
+      row('Webhook', 'bad', '連不上 LINE：' + err);
+    }
+  }
+  // 4. Gemini 金鑰：用現成的 listModels 檢查，不花生成額度。
+  if (!prop('GEMINI_API_KEY', '')) {
+    row('Gemini 金鑰', 'bad', '未設定 GEMINI_API_KEY');
+  } else if (listModels() !== null) {
+    row('Gemini 金鑰', 'ok', '有效');
+  } else {
+    row('Gemini 金鑰', 'bad', '無效或連不上（列出模型失敗）');
+  }
+  // 5. Exa 搜尋：沒設也能回答，只查有沒有設、有沒有效。測一次花一次搜尋額度。
+  if (prop('EXA', '1') === '0') {
+    row('Exa 搜尋', 'warn', '已關閉（沒開也沒關係，仍可回答）');
+  } else if (!prop('EXA_API_KEY', '')) {
+    row('Exa 搜尋', 'warn', '未設定（沒有即時搜尋，仍可回答）');
+  } else {
+    try {
+      const exa = UrlFetchApp.fetch('https://api.exa.ai/search', {
+        method: 'post', contentType: 'application/json',
+        headers: { 'x-api-key': prop('EXA_API_KEY', '') },
+        payload: JSON.stringify({ query: 'test', type: 'auto', numResults: 1 }),
+        muteHttpExceptions: true
+      });
+      if (exa.getResponseCode() === 200) {
+        row('Exa 搜尋', 'ok', '有效');
+      } else {
+        row('Exa 搜尋', 'bad', '無效，Exa 回 ' + exa.getResponseCode());
+      }
+    } catch (err) {
+      row('Exa 搜尋', 'bad', '連不上 Exa：' + err);
+    }
+  }
+  // 6. Healthchecks：只看有沒有設，這裡不 ping（ping 會假裝機器人還活著）。
+  row('Healthchecks', prop('HEALTHCHECKS_URL', '') ? 'ok' : 'warn',
+    prop('HEALTHCHECKS_URL', '') ? '已設定' : '未設定（沒有外部監控）');
+  // 7. Webhook 密鑰：只看有沒有設，絕對不顯示它的值。
+  row('Webhook 密鑰', prop('WEBHOOK_TOKEN', '') ? 'ok' : 'warn',
+    prop('WEBHOOK_TOKEN', '') ? '已設定' : '未設定（webhook 沒有驗證，知道網址的人能偽造呼叫）');
+  var okCount = 0;
+  rows.forEach(function (r) { if (r.level === 'ok') okCount++; });
+  var icon = { ok: '✅', warn: '⚠️', bad: '❌' };
+  var html = '<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    '<title>查核機器人設定檢查</title><style>' +
+    'body{font-family:sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#222}' +
+    'table{border-collapse:collapse;width:100%}' +
+    'td,th{border:1px solid #ccc;padding:8px;text-align:left;vertical-align:top}' +
+    'th{background:#f0f0f0}' +
+    '.bad{color:#c00}.warn{color:#a60}.ok{color:#080}' +
+    '</style></head><body>' +
+    '<h1>查核機器人設定檢查</h1>' +
+    '<p>' + okCount + ' / ' + rows.length + ' 項正常</p>' +
+    '<table><tr><th>項目</th><th>狀態</th><th>說明</th></tr>';
+  rows.forEach(function (r) {
+    html += '<tr><td>' + escHtml(r.name) + '</td><td class="' + r.level + '">' + icon[r.level] + '</td><td>' + escHtml(r.detail) + '</td></tr>';
+  });
+  html += '</table><p>這個頁面只顯示狀態，不會顯示任何金鑰。部署網址後面加 ?setup 就能打開。</p></body></html>';
+  return ContentService.createTextOutput(html).setMimeType(ContentService.MimeType.HTML);
 }
 
 // ---------- 設定 ----------

@@ -126,6 +126,14 @@ function fresh() {
           if (state.quotaCode && state.quotaCode !== 200) return resp(state.quotaCode, 'err');
           return resp(200, { type: state.quotaType || 'limited', value: state.quotaLimit || 200 });
         }
+        if (url === 'https://api.line.me/v2/bot/info') {
+          if (state.botInfoCode && state.botInfoCode !== 200) return resp(state.botInfoCode, 'err');
+          return resp(200, state.botInfo || { displayName: '查核小幫手', userId: 'Ubot' });
+        }
+        if (url === 'https://api.line.me/v2/bot/channel/webhook/endpoint') {
+          if (state.webhookCode && state.webhookCode !== 200) return resp(state.webhookCode, 'err');
+          return resp(200, state.webhook || { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=tok', active: true });
+        }
         if (url.indexOf('/message/') !== -1 && url.endsWith('/content/transcoding')) {
           return resp(200, { status: state.transcodeStatus || 'succeeded' });
         }
@@ -181,6 +189,7 @@ function fresh() {
       },
     },
     ScriptApp: {
+      getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }),
       getProjectTriggers: () => triggers.slice(),
       deleteTrigger: (tr) => { const i = triggers.indexOf(tr); if (i !== -1) triggers.splice(i, 1); },
       newTrigger: (fn) => ({
@@ -197,7 +206,7 @@ function fresh() {
       }),
     },
     ContentService: {
-      MimeType: { TEXT: 'text' },
+      MimeType: { TEXT: 'text', HTML: 'text/html' },
       createTextOutput: (s) => ({ setMimeType: () => ({ getContent: () => s }) }),
     },
     Utilities: { base64Encode: (b) => Buffer.from(b).toString('base64'), sleep: (ms) => { sleeps.push(ms); } },
@@ -383,11 +392,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.6', () => {
+t('14. doPost logs Bot version 1.3.7', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.6') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.7') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -945,13 +954,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.6') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.7') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.6') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.7') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3403,6 +3412,96 @@ t('250. article link with user words: Exa searches the article, not just the wor
   assert(query.indexOf('檸檬水可以排毒') !== -1, 'Exa searched the article: ' + query);
   const prompt = geminiQuestion(e, 0);
   assert(prompt.indexOf('這個是真的嗎') !== -1, 'Flash still sees the user question');
+});
+
+// ================= ?setup diagnostics page =================
+function setupHtml(env) {
+  return env.sb.doGet({ parameter: { setup: '' } }).getContent();
+}
+
+t('251. doGet without ?setup still returns the running text', () => {
+  const e = fresh();
+  eq(e.sb.doGet().getContent(), 'LINE 查核機器人運作中', 'running text');
+});
+
+t('252. ?setup with all keys set shows ok everywhere and leaks no key values', () => {
+  const e = fresh();
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 'SECRET_LINE_XYZ');
+  e.props.set('GEMINI_API_KEY', 'SECRET_GEMINI_XYZ');
+  e.props.set('EXA_API_KEY', 'SECRET_EXA_XYZ');
+  e.props.set('WEBHOOK_TOKEN', 'SECRET_HOOK_XYZ');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/abc');
+  const html = setupHtml(e);
+  assert(html.indexOf('7 / 7 項正常') !== -1, 'all 7 ok: ' + html.slice(0, 400));
+  ['SECRET_LINE_XYZ', 'SECRET_GEMINI_XYZ', 'SECRET_EXA_XYZ', 'SECRET_HOOK_XYZ'].forEach(function (v) {
+    assert(html.indexOf(v) === -1, 'key must not leak: ' + v);
+  });
+  assert(html.indexOf('查核小幫手') !== -1, 'bot name shown');
+  assert(html.indexOf('指到這個部署') !== -1, 'webhook matches');
+});
+
+t('253. ?setup with no keys set shows missing items and does not call LINE or Exa', () => {
+  const e = fresh();
+  const html = setupHtml(e);
+  assert(html.indexOf('未設定 LINE_CHANNEL_ACCESS_TOKEN') !== -1, 'LINE missing shown');
+  assert(html.indexOf('未設定 GEMINI_API_KEY') !== -1, 'Gemini missing shown');
+  assert(html.indexOf('未設定（沒有即時搜尋') !== -1, 'Exa missing shown');
+  assert(html.indexOf('無法檢查，先修好上面的 LINE 權杖') !== -1, 'webhook skipped');
+  assert(!e.calls.some(c => c.url.indexOf('/v2/bot/info') !== -1), 'no LINE info call without token');
+  assert(!e.calls.some(c => c.url.indexOf('api.exa.ai/search') !== -1), 'no Exa call without key');
+});
+
+t('254. ?setup with bad LINE token shows invalid and skips the webhook check', () => {
+  const e = fresh();
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.state.botInfoCode = 401;
+  const html = setupHtml(e);
+  assert(html.indexOf('無效，LINE 回 401') !== -1, 'token invalid shown');
+  assert(html.indexOf('無法檢查，先修好上面的 LINE 權杖') !== -1, 'webhook skipped');
+});
+
+t('255. ?setup shows webhook mismatch and empty endpoint', () => {
+  const e = fresh();
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.state.webhook = { endpoint: 'https://example.com/other', active: true };
+  let html = setupHtml(e);
+  assert(html.indexOf('指到別的網址') !== -1, 'mismatch shown');
+  e.state.webhook = { endpoint: '', active: true };
+  html = setupHtml(e);
+  assert(html.indexOf('LINE 沒有設定 webhook 網址') !== -1, 'empty endpoint shown');
+});
+
+t('256. ?setup with bad Gemini key shows invalid', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.state.listCode = 400;
+  const html = setupHtml(e);
+  assert(html.indexOf('無效或連不上') !== -1, 'Gemini invalid shown');
+});
+
+t('257. ?setup shows Exa invalid, and off switch skips the Exa call', () => {
+  const e = fresh();
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.exaCode = 401;
+  let html = setupHtml(e);
+  assert(html.indexOf('無效，Exa 回 401') !== -1, 'Exa invalid shown');
+  e.props.set('EXA', '0');
+  e.state.exaCode = 200;
+  const before = e.calls.length;
+  html = setupHtml(e);
+  assert(html.indexOf('已關閉') !== -1, 'Exa off shown');
+  assert(!e.calls.slice(before).some(c => c.url.indexOf('api.exa.ai/search') !== -1), 'no Exa call when off');
+});
+
+t('258. ?setup shows Healthchecks and webhook token set vs unset', () => {
+  const e = fresh();
+  let html = setupHtml(e);
+  assert(html.indexOf('未設定（沒有外部監控）') !== -1, 'Healthchecks unset shown');
+  assert(html.indexOf('webhook 沒有驗證') !== -1, 'webhook token unset shown');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/abc');
+  e.props.set('WEBHOOK_TOKEN', 'HOOKSECRET9');
+  html = setupHtml(e);
+  assert(html.indexOf('HOOKSECRET9') === -1, 'webhook token value must not leak');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
