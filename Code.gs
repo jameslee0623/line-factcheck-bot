@@ -23,6 +23,9 @@
  *   MAX_SEARCH_QUERY_CHARS      — 搜尋問題上限（預設 500 字；超過時先濃縮成摘要再搜）
  *   MAX_ANSWER_CHARS            — 查核回答正文上限（預設 600 字；只對預設提示詞有效，自己改過提示詞就不受這個控制）
  *   MAX_SOURCES                 — 附在回答後面的資料來源數量（預設 8 則；搜尋結果和清單都用同一個數，編號才不會對不上）
+ *   SHOW_SOURCES                — 1=回答後面附資料來源清單，0=不附（不附時內文的 [1]、[2] 也一起拿掉，預設 1）
+ *   REMEMBER_HOURS              — 回覆指定查核認得多久以前的訊息（預設 6 小時；快取最多 6 小時，不能再長）
+ *   REMEMBER_COUNT              — 回覆指定查核最多記幾則訊息（預設 20 則）
  *   FETCH_LINK_TEXT           — 1=抓取連結內文再查核，0=只傳連結（預設 1）
  *   IMAGE                     — 1=有字圖片查核（1:1 和群組用同一個開關），0=不查（預設 1）
  *   VIDEO                     — 1=影片檔案查核（1:1 和群組用同一個開關），0=不查（預設 1）；影片連結只查 YouTube
@@ -72,7 +75,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.3';
+const SCRIPT_VERSION = '1.3.4';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -172,6 +175,9 @@ function settings() {
     maxSearchQueryChars: numProp('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS),
     maxAnswerChars: answerChars,
     maxSources: numProp('MAX_SOURCES', 8),
+    showSources: prop('SHOW_SOURCES', '1') !== '0',
+    rememberHours: numProp('REMEMBER_HOURS', 6),
+    rememberCount: numProp('REMEMBER_COUNT', 20),
     fetchLinkText: prop('FETCH_LINK_TEXT', '1') !== '0',
     image: prop('IMAGE', '1') !== '0',
     video: prop('VIDEO', '1') !== '0',
@@ -743,16 +749,17 @@ function doPost(e) {
 
 // ---------- 最近訊息 ----------
 // 回覆指定查核用的：機器人收到群組 / 1:1 的每一則文字和圖片訊息，都把 id 和內容
-// 記在 cache 裡（最多 20 則，6 小時，每則最多 4000 字，和字幕、內文上限一樣）。
+// 記在 cache 裡（最多幾則、幾個小時是面板設定，預設 20 則、6 小時；
+// cache 一格最多放 6 小時，所以小時不能再長；每則最多 4000 字，和字幕、內文上限一樣）。
 // 有人回覆某則訊息並 @ 機器人或打觸發詞時，
 // webhook 裡的 quotedMessageId 可以對到這裡的 id，就能查被回覆的那則。
-// LINE 不會把被回覆訊息的內容再送一次，所以沒記到的（超過 6 小時、機器人加入
+// LINE 不會把被回覆訊息的內容再送一次，所以沒記到的（超過時限或則數、機器人加入
 // 之前的訊息）就查不到，只能請對方把文字複製給我。
 function recentKey(chatId) {
   return 'recent_' + chatId;
 }
 
-function rememberMessage(chatId, msg, senderName) {
+function rememberMessage(chatId, msg, senderName, s) {
   if (!msg || !msg.id) return;
   if (msg.type !== 'text' && msg.type !== 'image' && msg.type !== 'video') return;
   try {
@@ -760,32 +767,41 @@ function rememberMessage(chatId, msg, senderName) {
     const key = recentKey(chatId);
     let list = [];
     try { list = JSON.parse(cache.get(key) || '[]'); } catch (e) { list = []; }
+    const maxCount = (s && s.rememberCount) || 20;
+    const maxAge = (((s && s.rememberHours) || 6) * 3600000);
+    // 先丟掉超過時限的舊訊息（面板把時限改短之後，舊的不能再認）。
+    const now = Date.now();
+    list = list.filter(function (m) { return now - (m.t || 0) < maxAge; });
     list = list.filter(function (m) { return m.id !== msg.id; });
     list.push({
       id: msg.id,
       type: msg.type,
       text: (msg.text || '').slice(0, 4000),
       sender: senderName || '',
-      t: Date.now()
+      t: now
     });
-    while (list.length > 20) list.shift();
+    while (list.length > maxCount) list.shift();
     // cache 一格最多 100KB：20 則 × 4000 字全是中文會超，超了整格寫不進去、
     // 最近訊息全記不到。總字數超過 20000 就從最舊的開始丟（單則最多 4000 字不變）。
     let total = 0;
     list.forEach(function (m) { total += (m.text || '').length; });
     while (list.length > 1 && total > 20000) { total -= (list[0].text || '').length; list.shift(); }
-    cache.put(key, JSON.stringify(list), 21600);
+    cache.put(key, JSON.stringify(list), Math.min(maxAge / 1000, 21600));
   } catch (err) {
     console.log('記最近訊息失敗: ' + err);
   }
 }
 
-function findRecentMessage(chatId, messageId) {
+function findRecentMessage(chatId, messageId, s) {
   try {
     const cache = CacheService.getScriptCache();
     const list = JSON.parse(cache.get(recentKey(chatId)) || '[]');
+    const maxAge = (((s && s.rememberHours) || 6) * 3600000);
     for (let i = 0; i < list.length; i++) {
-      if (list[i].id === messageId) return list[i];
+      if (list[i].id === messageId) {
+        if (Date.now() - (list[i].t || 0) > maxAge) return null;
+        return list[i];
+      }
     }
   } catch (err) {
     console.log('找最近訊息失敗: ' + err);
@@ -861,7 +877,7 @@ function handleEventInner(ev) {
   if (isGroup && src.userId) {
     senderName = (jsonProp('GROUP_MEMBERS_' + groupId, {})[src.userId]) || '';
   }
-  if (msg.type === 'text' || msg.type === 'image' || msg.type === 'video') rememberMessage(chatId, msg, senderName);
+  if (msg.type === 'text' || msg.type === 'image' || msg.type === 'video') rememberMessage(chatId, msg, senderName, s);
 
   if (msg.type === 'text') {
     const text = (msg.text || '').trim();
@@ -884,9 +900,9 @@ function handleEventInner(ev) {
 
     // 回覆指定查核：回覆某則訊息並 @ 機器人或打觸發詞，查被回覆的那則，不是回覆本身
     if (msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers))) {
-      const target = findRecentMessage(chatId, msg.quotedMessageId);
+      const target = findRecentMessage(chatId, msg.quotedMessageId, s);
       if (!target) {
-        replyLine(token, '找不到被回覆的那則訊息（只記得最近 6 小時的文字、圖片和影片），請把文字複製給我。', s);
+        replyLine(token, '找不到被回覆的那則訊息（只記得最近 ' + (s.rememberHours || 6) + ' 小時的文字、圖片和影片），請把文字複製給我。', s);
         return;
       }
       // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜。
@@ -1084,7 +1100,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (st.step === 'await_number') {
     const n = parseInt(text, 10);
-    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000], MAX_ANSWER_CHARS: [100, 2000], MAX_SOURCES: [1, 8] };
+    const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000], MAX_ANSWER_CHARS: [100, 2000], MAX_SOURCES: [1, 8], REMEMBER_HOURS: [1, 6], REMEMBER_COUNT: [5, 50] };
     const lim = limits[st.key] || [0, 10000];
     if (isNaN(n) || n < lim[0] || n > lim[1]) {
       replyLine(token, '請傳送 ' + lim[0] + ' 到 ' + lim[1] + ' 之間的數字，或傳送「取消」離開。', s);
@@ -1139,7 +1155,7 @@ function handlePostback(ev) {
   }
   if (p[1] === 'toggle') {
     const key = p[2];
-    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO' && key !== 'SHOW_CHECKING' && key !== 'AUTO_CHECK') return;
+    if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO' && key !== 'SHOW_CHECKING' && key !== 'AUTO_CHECK' && key !== 'SHOW_SOURCES') return;
     const dflt = key === 'SHOW_CHECKING' ? '0' : '1';
     setProp(key, prop(key, dflt) === '1' ? '0' : '1');
     replyFlex(token, panelFlex(settings()));
@@ -1147,18 +1163,22 @@ function handlePostback(ev) {
   }
   if (p[1] === 'num') {
     const key = p[2];
-    if (key !== 'AUTO_MIN_CHARS' && key !== 'MAX_REPLY_CHARS' && key !== 'MAX_OUTPUT_TOKENS' && key !== 'MAX_SEARCH_QUERY_CHARS' && key !== 'MAX_ANSWER_CHARS' && key !== 'MAX_SOURCES') return;
+    if (key !== 'AUTO_MIN_CHARS' && key !== 'MAX_REPLY_CHARS' && key !== 'MAX_OUTPUT_TOKENS' && key !== 'MAX_SEARCH_QUERY_CHARS' && key !== 'MAX_ANSWER_CHARS' && key !== 'MAX_SOURCES' && key !== 'REMEMBER_HOURS' && key !== 'REMEMBER_COUNT') return;
     savePanelState(userId, { step: 'await_number', key: key });
     const cur = key === 'AUTO_MIN_CHARS' ? String(s.autoMinChars)
       : key === 'MAX_REPLY_CHARS' ? String(s.maxReplyChars)
       : key === 'MAX_OUTPUT_TOKENS' ? String(s.maxOutputTokens)
       : key === 'MAX_ANSWER_CHARS' ? String(s.maxAnswerChars)
-      : key === 'MAX_SOURCES' ? String(s.maxSources) : String(s.maxSearchQueryChars);
+      : key === 'MAX_SOURCES' ? String(s.maxSources)
+      : key === 'REMEMBER_HOURS' ? String(s.rememberHours)
+      : key === 'REMEMBER_COUNT' ? String(s.rememberCount) : String(s.maxSearchQueryChars);
     const hint = key === 'AUTO_MIN_CHARS' ? '例如：200'
       : key === 'MAX_REPLY_CHARS' ? 'LINE 上限 5000，例如：5000'
       : key === 'MAX_OUTPUT_TOKENS' ? '例如：2000'
       : key === 'MAX_ANSWER_CHARS' ? '例如：600'
-      : key === 'MAX_SOURCES' ? '1 到 8，例如：8' : '例如：500';
+      : key === 'MAX_SOURCES' ? '1 到 8，例如：8'
+      : key === 'REMEMBER_HOURS' ? '1 到 6，例如：6'
+      : key === 'REMEMBER_COUNT' ? '5 到 50，例如：20' : '例如：500';
     replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark));
     return;
   }
@@ -1282,6 +1302,7 @@ function panelFlex(s) {
       flexRow('字數下限', s.autoMinChars + ' 字', flexBtn('更改', 'panel:num:AUTO_MIN_CHARS'), s.dark),
       flexRow('連結內文抓取', s.fetchLinkText ? '開' : '關', flexBtn('切換', 'panel:toggle:FETCH_LINK_TEXT'), s.dark),
       flexRow('即時搜尋 (Exa)', s.exa ? '開' : '關', flexBtn('切換', 'panel:toggle:EXA'), s.dark),
+      flexRow('資料來源清單', s.showSources ? '開' : '關', flexBtn('切換', 'panel:toggle:SHOW_SOURCES'), s.dark),
       flexRow('有字圖片', s.image ? '開' : '關', flexBtn('切換', 'panel:toggle:IMAGE'), s.dark),
       flexRow('影片檔案', s.video ? '開' : '關', flexBtn('切換', 'panel:toggle:VIDEO'), s.dark),
       flexRow('影片連結', '只有 YouTube', null, s.dark),
@@ -1300,7 +1321,9 @@ function panelFlex(s) {
       flexRow('回答長度上限', s.maxOutputTokens + ' tokens', flexBtn('更改', 'panel:num:MAX_OUTPUT_TOKENS'), s.dark),
       flexRow('搜尋問題上限', s.maxSearchQueryChars + ' 字', flexBtn('更改', 'panel:num:MAX_SEARCH_QUERY_CHARS'), s.dark),
       flexRow('回答字數上限', s.maxAnswerChars + ' 字', flexBtn('更改', 'panel:num:MAX_ANSWER_CHARS'), s.dark),
-      flexRow('資料來源數量', s.maxSources + ' 則', flexBtn('更改', 'panel:num:MAX_SOURCES'), s.dark)
+      flexRow('資料來源數量', s.maxSources + ' 則', flexBtn('更改', 'panel:num:MAX_SOURCES'), s.dark),
+      flexRow('記住訊息幾小時', s.rememberHours + ' 小時', flexBtn('更改', 'panel:num:REMEMBER_HOURS'), s.dark),
+      flexRow('記住訊息幾則', s.rememberCount + ' 則', flexBtn('更改', 'panel:num:REMEMBER_COUNT'), s.dark)
     ], s.dark),
     flexSep(),
     flexSection('顯示', [
@@ -1669,7 +1692,13 @@ function formatSourceList(items) {
 // 附上真正的來源清單：編號和給 Gemini 看的搜尋結果編號一致，
 // 這樣內文的 [1]、[2] 一定找得到。沒有真正的來源就不附（也不編）。
 // 數量是面板設定：超過就只取前面幾則（沒有搜尋時 Gemini 自己附的來源也一樣）。
-function attachSources(text, items, limit) {
+// 清單關掉時，內文的 [1]、[2] 也一起拿掉，不然編號指不到清單會讓人困惑；
+// 只有 1 到 8 的編號才拿掉，年份這種 [2024] 不動。
+function stripCitationMarkers(text) {
+  return (text || '').replace(/\[([1-8])(?:\s*,\s*[1-8])*\]/g, '').replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
+}
+function attachSources(text, items, limit, showSources) {
+  if (!showSources) return stripCitationMarkers(stripModelSources(text));
   items = (items || []).slice(0, limit || (items || []).length);
   if (!items.length) return text;
   return stripModelSources(text) + '\n\n資料來源：\n' + formatSourceList(items);
@@ -1755,14 +1784,14 @@ function askGemini(question, media, s, searchQuery) {
   }
 
   const res = callGeminiModel(primary, key, q, media, s, !searched);
-  if (res.ok) return attachSources(res.text, searched ? searchItems : res.sources, s.maxSources);
+  if (res.ok) return attachSources(res.text, searched ? searchItems : res.sources, s.maxSources, s.showSources);
 
   // 可以換備用模型試試的錯誤：429（額度用完）、404（型號退役）、5xx（Google 那邊暫時出錯）、0（連不上或回應壞掉）
   const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code >= 500;
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
     const res2 = callGeminiModel(fallback, key, q, media, s, !searched);
-    if (res2.ok) return attachSources(res2.text, searched ? searchItems : res2.sources, s.maxSources);
+    if (res2.ok) return attachSources(res2.text, searched ? searchItems : res2.sources, s.maxSources, s.showSources);
     return friendlyGeminiError(res2.code, res2.body, fallback);
   }
   return friendlyGeminiError(res.code, res.body, primary);
@@ -2081,6 +2110,8 @@ function replyFlex(replyToken, flex) {
     '回覆上限：' + s.maxReplyChars + ' 字',
     '回答字數上限：' + s.maxAnswerChars + ' 字',
     '資料來源數量：' + s.maxSources + ' 則',
+    '資料來源清單：' + (s.showSources ? '開' : '關'),
+    '記住訊息：' + s.rememberHours + ' 小時、' + s.rememberCount + ' 則',
     '版本：' + SCRIPT_VERSION,
     '每月檢查：' + (triggerExists() ? '已排程' : '未排程'),
     '守望者：' + (watchdogExists() ? '已排程' : '未排程'),

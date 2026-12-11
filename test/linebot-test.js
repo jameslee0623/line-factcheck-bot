@@ -383,11 +383,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.3', () => {
+t('14. doPost logs Bot version 1.3.4', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.3') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.4') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -945,13 +945,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.3') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.4') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.3') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.4') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3236,6 +3236,101 @@ t('238. panel number change saves MAX_SOURCES, out of range rejected', () => {
   eq(e.props.get('MAX_SOURCES') || '', '', '9 above 8 rejected');
   e.sb.handleEvent(msgEv({ text: '3' }));
   eq(e.props.get('MAX_SOURCES'), '3', 'saved 3');
+});
+
+t('239. SHOW_SOURCES off hides the list and strips [N] markers', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', EXA_API_KEY: 'exa-test' });
+  e.props.set('SHOW_SOURCES', '0');
+  e.state.exa = { results: [
+    { title: '雞蛋膽固醇迷思', url: 'https://example.com/egg', text: '一天一顆蛋對健康成人沒有問題。' },
+    { title: '博田國際健康管理中心', url: 'https://wellness.parkonehealth.tw/cholesterol', text: '膽固醇要注意飽和脂肪。' },
+  ] };
+  const modelText = '烹調方式是關鍵[1, 2]。報告[2024]也這麼說。\n\n資料來源：\n- 衛福部國民健康署：https://www.hpa.gov.tw/Pages/Detail.aspx?nodeid=1425&pid=15180 [4]\n- 博田國際健康管理中心：https://wellness.parkonehealth.tw/cholesterol [2]';
+  e.state.gemini = () => e.resp(200, e.geminiOk(modelText, []));
+  e.sb.handleEvent(msgEv({ text: '查 每天吃雞蛋對膽固醇有影響嗎' }));
+  const reply = replyTexts(e)[0];
+  assert(reply.indexOf('烹調方式是關鍵。') !== -1, 'body kept, markers stripped: ' + reply);
+  assert(reply.indexOf('[2024]') !== -1, 'year bracket kept: ' + reply);
+  assert(reply.indexOf('資料來源') === -1, 'no source list: ' + reply);
+  assert(reply.indexOf('[1]') === -1, 'no [1]: ' + reply);
+  assert(reply.indexOf('[2]') === -1, 'no [2]: ' + reply);
+});
+
+t('240. panel toggle flips the source-list switch', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:SHOW_SOURCES' }));
+  eq(e.props.get('SHOW_SOURCES'), '0', 'switch off (default was on)');
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('資料來源清單') !== -1, 'panel row present');
+  e.cache.delete('pb:Uowner:panel:toggle:SHOW_SOURCES'); // 模擬 10 秒去重過期，再點一次
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:SHOW_SOURCES' }));
+  eq(e.props.get('SHOW_SOURCES'), '1', 'switch on again');
+});
+
+t('241. remember settings default to 6 hours, 20 messages', () => {
+  const e = fresh();
+  const s = e.sb.settings();
+  eq(s.rememberHours, 6, 'default 6 hours');
+  eq(s.rememberCount, 20, 'default 20 messages');
+  eq(s.showSources, true, 'source list on by default');
+});
+
+t('242. panel number change saves REMEMBER_HOURS, out of range rejected', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
+  e.sb.handleEvent(postEv({ data: 'panel:num:REMEMBER_HOURS' }));
+  e.sb.handleEvent(msgEv({ text: '0' }));
+  eq(e.props.get('REMEMBER_HOURS') || '', '', '0 rejected');
+  e.sb.handleEvent(msgEv({ text: '7' }));
+  eq(e.props.get('REMEMBER_HOURS') || '', '', '7 above 6 rejected');
+  e.sb.handleEvent(msgEv({ text: '3' }));
+  eq(e.props.get('REMEMBER_HOURS'), '3', 'saved 3');
+  const dump = JSON.stringify(e.replies[e.replies.length - 1]);
+  assert(dump.indexOf('記住訊息幾小時') !== -1, 'panel row present');
+});
+
+t('243. panel number change saves REMEMBER_COUNT, out of range rejected', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
+  e.sb.handleEvent(postEv({ data: 'panel:num:REMEMBER_COUNT' }));
+  e.sb.handleEvent(msgEv({ text: '4' }));
+  eq(e.props.get('REMEMBER_COUNT') || '', '', '4 below 5 rejected');
+  e.sb.handleEvent(msgEv({ text: '51' }));
+  eq(e.props.get('REMEMBER_COUNT') || '', '', '51 above 50 rejected');
+  e.sb.handleEvent(msgEv({ text: '30' }));
+  eq(e.props.get('REMEMBER_COUNT'), '30', 'saved 30');
+});
+
+t('244. REMEMBER_COUNT=3 forgets the oldest message', () => {
+  const e = fresh();
+  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
+  e.props.set('REMEMBER_COUNT', '3');
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'text', text: '聽說吃大蒜可以治百病' } }));
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm2', type: 'text', text: '聽說喝檸檬水可以排毒' } }));
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm3', type: 'text', text: '聽說洋蔥可以治感冒' } }));
+  eq(e.replies.length, 0, 'short texts not auto-checked');
+  // 回覆本身也會被記住、佔一格：m4 進來後 m1 被推出去，m3 還在。
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm4', type: 'text', text: '查', quotedMessageId: 'm1' } }));
+  assert(replyTexts(e)[0].indexOf('找不到被回覆的那則訊息') !== -1, 'oldest forgotten: ' + replyTexts(e)[0]);
+  eq(geminiCalls(e).length, 0, 'no Gemini call for forgotten message');
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm5', type: 'text', text: '查', quotedMessageId: 'm3' } }));
+  eq(geminiCalls(e).length, 1, 'newest still remembered');
+});
+
+t('245. findRecentMessage ignores messages older than the hour limit', () => {
+  const e = fresh();
+  const old = Date.now() - 7 * 3600 * 1000;
+  e.cache.set('recent_C1', JSON.stringify([
+    { id: 'm-old', type: 'text', text: 'old message', sender: '', t: old },
+    { id: 'm-new', type: 'text', text: 'new message', sender: '', t: Date.now() },
+  ]));
+  eq(e.sb.findRecentMessage('C1', 'm-old', e.sb.settings()), null, '7h old ignored at 6h limit');
+  const found = e.sb.findRecentMessage('C1', 'm-new', e.sb.settings());
+  assert(found && found.text === 'new message', 'fresh message found');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
