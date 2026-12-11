@@ -75,7 +75,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.5';
+const SCRIPT_VERSION = '1.3.6';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -295,7 +295,9 @@ function setAllAllowed(groupId, on) {
 }
 
 // ---------- 連結 ----------
-// 抓連結內文（去 HTML 標籤，只取前 4000 字）。抓不到就回空字串，改用原本的連結查核。
+// 抓連結內文（去 HTML 標籤），回全文，不先切掉：搜尋用的摘要是拿整段內文做的，
+// 後面的重點才不會被切掉。給 Flash 看的內文由 linkEnrichment 切前 4000 字。
+// 抓不到就回空字串，改用原本的連結查核。
 function fetchLinkText(url) {
   try {
     const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
@@ -305,7 +307,7 @@ function fetchLinkText(url) {
     let text = html.replace(/<[^>]+>/g, ' ')
       .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'");
-    return text.replace(/\s+/g, ' ').trim().slice(0, 4000);
+    return text.replace(/\s+/g, ' ').trim();
   } catch (e) {
     return '';
   }
@@ -316,7 +318,7 @@ function fetchLinkText(url) {
 // 只給影片擁有者用，別人的影片會回 403。這裡用播放器自己的 InnerTube 接口
 //（ANDROID 客戶端，不用 key），YouTube 一改接口就可能壞，壞了要再修。
 // 回傳 { transcript, title, description, transcriptUnknown }；沒有字幕時 transcript 是 ''，只有標題和簡介；
-// 抓不到時回 null。字幕最多取前 4000 字，和連結內文上限一樣。
+// 抓不到時回 null。字幕取全文：搜尋用的摘要是拿整段做的；給 Flash 看的字幕由 linkEnrichment 切前 4000 字。
 // transcriptUnknown：true 表示字幕「讀不到」（InnerTube 或字幕下載失敗），不是「沒有字幕」——
 // 讀不到和沒有字幕是兩回事，不能混著講。
 function fetchYouTubeTranscript(url) {
@@ -365,8 +367,7 @@ function fetchYouTubeTranscript(url) {
     (capJson.events || []).forEach(function (ev) {
       (ev.segs || []).forEach(function (seg) { if (seg.utf8) parts.push(seg.utf8); });
     });
-    let text = parts.join('').replace(/\s+/g, ' ').trim();
-    if (text.length > 4000) text = text.slice(0, 4000);
+    const text = parts.join('').replace(/\s+/g, ' ').trim();
     return { transcript: text, title: title, description: desc };
   } catch (err) {
     console.log('YouTube 字幕下載失敗: ' + err);
@@ -397,8 +398,9 @@ function fetchYouTubeTitle(id) {
 
 // 連結加料：YouTube 抓字幕稿，其他一般連結抓內文，其他影片連結不抓（影片本身下載不到）。
 // 回傳 { extra, searchText }：extra 是要接在問題後面的文字，searchText 是給 Exa 搜尋用的問題。
-// 搜尋問題的規則：訊息本身有話就用訊息（呼叫端傳 searchQuery）；訊息裡只有連結時，
-// 就用讀到的內容——YouTube 用標題加字幕，一般連結用文章內文。
+// extra 只放前 4000 字給 Flash 看；searchText 放全文，askGemini 再請 Lite 濃縮成摘要去搜，
+// 後面的重點才不會被切掉。YouTube 和一般連結都一樣：讀到的內容就是搜尋問題，
+// 不管訊息裡有沒有加自己的話——自己的話還在問題裡，Flash 看得到。
 function linkEnrichment(url, s, messageText) {
   if (!url) return { extra: '', searchText: '' };
   if (isYouTubeUrl(url)) {
@@ -412,7 +414,7 @@ function linkEnrichment(url, s, messageText) {
       if (bare) return { extra: '', searchText: '', failed: true };
       return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片有沒有字幕或說了什麼。）', searchText: '' };
     }
-    if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript, searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
+    if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript.slice(0, 4000), searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
     if (yt.transcriptUnknown) {
       // 字幕讀不到（InnerTube 或字幕下載失敗）：只能看標題，不要說「沒有字幕」。
       let extra = '\n\nYouTube 影片標題：' + yt.title + '（字幕讀取失敗，只能看標題）';
@@ -428,9 +430,9 @@ function linkEnrichment(url, s, messageText) {
   if (!s.fetchLinkText) return { extra: '', searchText: '' };
   const page = fetchLinkText(url);
   if (!page) return { extra: '', searchText: '' };
-  // 訊息裡只有連結（去掉連結不到 10 個字），就拿文章內文當搜尋問題
-  const bare = (messageText || '').replace(url, '').trim().length < 10;
-  return { extra: '\n\n連結內文：\n' + page, searchText: bare ? page : '' };
+  // 內文就是搜尋問題（不管訊息裡有沒有加自己的話——YouTube 也是這樣）；
+  // extra 只放前 4000 字給 Flash 看，searchText 放全文，摘要再去搜。
+  return { extra: '\n\n連結內文：\n' + page.slice(0, 4000), searchText: page };
 }
 
 // 每次搜尋拿幾個結果：10 個是 Exa 基本價含的上限，模型可以交叉比對；
@@ -750,7 +752,8 @@ function doPost(e) {
 // ---------- 最近訊息 ----------
 // 回覆指定查核用的：機器人收到群組 / 1:1 的每一則文字和圖片訊息，都把 id 和內容
 // 記在 cache 裡（最多幾則、幾個小時是面板設定，預設 20 則、6 小時；
-// cache 一格最多放 6 小時，所以小時不能再長；每則最多 4000 字，和字幕、內文上限一樣）。
+// cache 一格最多放 6 小時，所以小時不能再長；每則最多 8000 字——
+// 舊的 4000 字會切掉長訊息的後半，搜尋摘要就看不到，現在整段都留著）。
 // 有人回覆某則訊息並 @ 機器人或打觸發詞時，
 // webhook 裡的 quotedMessageId 可以對到這裡的 id，就能查被回覆的那則。
 // LINE 不會把被回覆訊息的內容再送一次，所以沒記到的（超過時限或則數、機器人加入
@@ -776,13 +779,13 @@ function rememberMessage(chatId, msg, senderName, s) {
     list.push({
       id: msg.id,
       type: msg.type,
-      text: (msg.text || '').slice(0, 4000),
+      text: (msg.text || '').slice(0, 8000),
       sender: senderName || '',
       t: now
     });
     while (list.length > maxCount) list.shift();
-    // cache 一格最多 100KB：20 則 × 4000 字全是中文會超，超了整格寫不進去、
-    // 最近訊息全記不到。總字數超過 20000 就從最舊的開始丟（單則最多 4000 字不變）。
+    // cache 一格最多 100KB：20 則 × 8000 字全是中文會超，超了整格寫不進去、
+    // 最近訊息全記不到。總字數超過 20000 就從最舊的開始丟（單則最多 8000 字不變）。
     let total = 0;
     list.forEach(function (m) { total += (m.text || '').length; });
     while (list.length > 1 && total > 20000) { total -= (list[0].text || '').length; list.shift(); }
@@ -1743,17 +1746,20 @@ function askGemini(question, media, s, searchQuery) {
   }
 
   // Exa 即時搜尋：文字問題直接拿問題去搜；圖片和影片先用備用模型讀出內容，
-  // 再拿那段文字去搜。超過 500 字時先濃縮成摘要再搜（見 summarizeForSearch）。
+  // 再拿那段文字去搜。超過 500 字時先濃縮成摘要再搜（見 summarizeForSearch），
+  // 摘要是拿整段內文做的——連結內文和字幕不再先切 4000 字，後面的重點也會進摘要。
   // 搜尋成功就不用 Google 搜尋工具（免費版 3.x 不能用，會直接 429）。
   // 結果編號 1、2、3… 和回答裡的 [1]、[2] 對上，機器人最後自己附來源清單。
   let q = question;
   let searched = false;
   let searchItems = [];
   let queryText = '';
+  let rawText = '';
   if (media && s.exa) {
     queryText = readMediaText(media, s);
-  } else if (!media && searchQuery && s.exa) {
-    queryText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+  } else if (!media && searchQuery) {
+    rawText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (s.exa) queryText = rawText;
   }
   // 超過上限不直接切掉（會丟掉後面的重點），先請備用模型濃縮成摘要再搜。
   if (queryText.length > (s.maxSearchQueryChars || SEARCH_QUERY_MAX_CHARS)) queryText = summarizeForSearch(queryText, s);
@@ -1781,6 +1787,15 @@ function askGemini(question, media, s, searchQuery) {
       q = question + '\n\n即時搜尋結果（請根據這些來源判斷，內文用 [1]、[2] 這種編號標來源；不要自己寫「資料來源：」清單，機器人會附）：\n' + lines.join('\n\n');
       searched = true;
     }
+  }
+
+  // 內文超過 4000 字時，Flash 只直接看到前 4000 字（連結內文、字幕是先切 4000 字
+  // 放進問題的）。搜尋用的全文摘要也放進問題，判斷時後面的重要內容才不會被丟掉。
+  // 直接打的長文字整段都在問題裡（searchQuery 和 question 相同），就不用重複放。
+  if (!media && rawText.length > 4000 && searchQuery !== question) {
+    let summary = queryText;
+    if (!summary) summary = summarizeForSearch(rawText, s);
+    if (summary) q = q + '\n\n全文摘要（內文超過 4000 字，後面的內容也在摘要裡）：\n' + summary;
   }
 
   const res = callGeminiModel(primary, key, q, media, s, !searched);

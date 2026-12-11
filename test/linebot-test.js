@@ -383,11 +383,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.5', () => {
+t('14. doPost logs Bot version 1.3.6', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.5') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.6') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -945,13 +945,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.5') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.6') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.5') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.6') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3331,6 +3331,78 @@ t('245. findRecentMessage ignores messages older than the hour limit', () => {
   eq(e.sb.findRecentMessage('C1', 'm-old', e.sb.settings()), null, '7h old ignored at 6h limit');
   const found = e.sb.findRecentMessage('C1', 'm-new', e.sb.settings());
   assert(found && found.text === 'new message', 'fresh message found');
+});
+
+t('247. long article: Exa searches a summary of the whole article, tail included', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.linkHtml = '<html><body><p>' + '甲'.repeat(4100) + '關鍵主張：每天吃大蒜可以治百病，是真的嗎？</p></body></html>';
+  e.state.exa = { results: [
+    { title: '大蒜研究', url: 'https://example.com/garlic', text: '大蒜是常見食材。' },
+  ] };
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('濃縮') !== -1) return e.resp(200, e.geminiOk('摘要：文章說每天吃大蒜可以治百病。關鍵主張：每天吃大蒜可以治百病。'));
+    return e.resp(200, e.geminiOk('查核答案'));
+  };
+  e.sb.handleEvent(groupEv({ text: 'https://example.com/article' }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.indexOf('吃大蒜可以治百病') !== -1, 'Exa searched the full-text summary, tail included: ' + query);
+  eq(geminiCalls(e).length, 2, 'one summarize call + one answer call');
+  const prompt = geminiQuestion(e, 1);
+  assert(prompt.indexOf('全文摘要') !== -1, 'Flash got the full-text summary');
+  assert(prompt.indexOf('吃大蒜可以治百病') !== -1, 'Flash saw the tail claim via the summary');
+  assert(prompt.split('全文摘要')[0].indexOf('關鍵主張') === -1, 'the direct article text is still only the first 4000 chars');
+});
+
+t('248. long YouTube transcript: Exa searches a summary of the whole transcript', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.ytCaptions = { events: [{ segs: [{ utf8: '甲'.repeat(4100) }] }, { segs: [{ utf8: '關鍵主張：喝白醋可以降血糖，是真的嗎？' }] }] };
+  e.state.exa = { results: [
+    { title: '白醋研究', url: 'https://example.com/vinegar', text: '白醋是常見調味料。' },
+  ] };
+  e.state.gemini = (url, opts) => {
+    if (opts.payload.indexOf('濃縮') !== -1) return e.resp(200, e.geminiOk('摘要：影片說喝白醋可以降血糖。關鍵主張：喝白醋可以降血糖。'));
+    return e.resp(200, e.geminiOk('查核答案'));
+  };
+  e.sb.handleEvent(groupEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.indexOf('喝白醋可以降血糖') !== -1, 'Exa searched the full-transcript summary: ' + query);
+  const prompt = geminiQuestion(e, 1);
+  assert(prompt.indexOf('全文摘要') !== -1, 'Flash got the full-text summary');
+  assert(prompt.split('全文摘要')[0].indexOf('關鍵主張') === -1, 'the direct subtitle text is still only the first 4000 chars');
+});
+
+t('249. rememberMessage keeps up to 8000 chars of one message', () => {
+  const e = fresh();
+  const long = '乙'.repeat(5000) + '關鍵主張';
+  e.sb.rememberMessage('C1', { id: 'm1', type: 'text', text: long }, '', e.sb.settings());
+  const found = e.sb.findRecentMessage('C1', 'm1', e.sb.settings());
+  assert(found && found.text.length === 5004, 'stored whole: ' + (found && found.text.length));
+  assert(found.text.indexOf('關鍵主張') !== -1, 'tail kept');
+});
+
+t('250. article link with user words: Exa searches the article, not just the words', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.linkHtml = '<html><body><p>這篇文章說每天喝檸檬水可以排毒，是真的嗎？請看下去，檸檬水其實沒有排毒效果。</p></body></html>';
+  e.sb.handleEvent(groupEv({ text: '這個是真的嗎 https://example.com/article' }));
+  eq(exaCalls(e).length, 1, 'Exa searched once');
+  const query = JSON.parse(exaCalls(e)[0].opts.payload).query;
+  assert(query.indexOf('檸檬水可以排毒') !== -1, 'Exa searched the article: ' + query);
+  const prompt = geminiQuestion(e, 0);
+  assert(prompt.indexOf('這個是真的嗎') !== -1, 'Flash still sees the user question');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
