@@ -71,7 +71,7 @@
  *         自動查核只對面板裡勾選的人生效，手動觸發任何人都可以用。
  *   1:1 私聊：任何文字都回（方便測試）；有字圖片和影片也可以。
  *   設定面板：1:1 傳送「設定」「setting」「settings」（整則訊息只有這幾個字），只有擁有者可以用。
- *   影片檔案可以查（20MB 以下，大約 1 分鐘的 720p 影片）；影片連結只查 YouTube（抓字幕稿），其他平台不查。
+ *   影片檔案可以查（14MB 以下，大約 45 秒的 720p 影片）；影片連結只查 YouTube（抓字幕稿），其他平台不查。
  *
  * === 設定檢查 ===
  *   部署網址後面加 ?setup，就看到每一項設定是正常還是有問題
@@ -103,8 +103,11 @@ const GEMINI_FREE_LIMITS = {
 };
 const TRIGGERS_DEFAULT = ['?查', '?fact', '?check', '?factcheck', '查', '查一下', '幫我查'];
 const PANEL_TRIGGERS = ['設定', 'setting', 'settings']; // 整則訊息只有這幾個字才開面板
-// 影片大小上限：Gemini 內嵌上傳最多 20MB。LINE 聊天影片大約是 720p、每分鐘 19MB，所以 20MB 大約是 1 分鐘的影片。
-const VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+// 媒體大小上限：Gemini 內嵌上傳的整個請求最多 20MB，影片還要 base64 編碼（變大 1/3）
+// 再加上提示詞，所以原始檔上限抓 14MB（編碼後約 18.7MB）。以前抓 20MB，15–20MB 的影片
+// 通過檢查卻被 Gemini 以 400 拒絕，使用者只看到「服務出錯」。LINE 720p 影片每分鐘約 19MB，
+// 14MB 大約是 45 秒。圖片同一個上限。
+const VIDEO_MAX_BYTES = 14 * 1024 * 1024;
 
 const USAGE = '我是查核小幫手。用法：\n'
   + '• 貼文章連結，我會幫你查證\n'
@@ -1185,22 +1188,42 @@ function handleEventInner(ev) {
         return;
       }
       showChecking(isGroup ? groupId : src.userId, isGroup, s);
+      // 使用者回覆時打的問題要一起送去查核，不能丟掉只查被回覆的內容：
+      // 「查 這張圖說的藥真的有效嗎」問的是藥，不是泛泛查核整張圖。
+      // @ 機器人的那段字要拿掉，只留使用者自己打的話。
+      let userWords = text;
+      const mentionees = (msg.mention && msg.mention.mentionees) || [];
+      mentionees.filter(function (m) { return m.isSelf; })
+        .sort(function (a, b) { return b.index - a.index; })
+        .forEach(function (m) { userWords = userWords.slice(0, m.index) + userWords.slice(m.index + m.length); });
+      userWords = stripTrigger(userWords.trim(), s.triggers);
       if (target.type === 'image') {
-        const imageB64 = downloadLineImage(target.id);
-        if (!imageB64) {
-          replyLine(token, '圖片下載失敗，請再傳一次。', s);
+        if (!s.image) {
+          replyLine(token, '圖片查核目前是關的（擁有者可以在設定面板打開）。', s);
           return;
         }
-        const imgAnswer = askGemini('請查核這張圖片裡的內容。', { mimeType: 'image/jpeg', data: imageB64 }, s);
-        if (imgAnswer) replyLine(token, imgAnswer, s);
+        const img = downloadLineImage(target.id);
+        if (!img.ok) {
+          replyLine(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s);
+          return;
+        }
+        const imgQ = userWords ? '請查核這張圖片裡的內容。使用者問：' + userWords : '請查核這張圖片裡的內容。';
+        const imgAnswer = askGemini(imgQ, { mimeType: 'image/jpeg', data: img.data }, s);
+        if (imgAnswer) replyOrPush(token, imgAnswer, s, isGroup ? groupId : src.userId);
         return;
       }
       if (target.type === 'video') {
-        checkVideo(token, target.id, isGroup ? groupId : src.userId, s);
+        if (!s.video) {
+          replyLine(token, '影片查核目前是關的（擁有者可以在設定面板打開）。', s);
+          return;
+        }
+        const vidQ = userWords ? '請查核這段影片裡的內容。使用者問：' + userWords : '';
+        checkVideo(token, target.id, isGroup ? groupId : src.userId, s, vidQ);
         return;
       }
       let q = target.sender ? '以下是' + target.sender + '說的話，請查核：\n' + target.text
         : '以下是被回覆的訊息，請查核：\n' + target.text;
+      if (userWords) q = q + '\n\n使用者問：' + userWords;
       const qLe = linkEnrichment(firstUrl(q), s, target.text);
       if (qLe.failed) {
         replyLine(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s);
@@ -1208,7 +1231,7 @@ function handleEventInner(ev) {
       }
       if (qLe.extra) q = q + qLe.extra;
       const answer = askGemini(q, '', s, qLe.searchText || target.text);
-      if (answer) replyLine(token, answer, s);
+      if (answer) replyOrPush(token, answer, s, isGroup ? groupId : src.userId);
       return;
     }
 
@@ -1244,8 +1267,9 @@ function handleEventInner(ev) {
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const answer = askGemini(q, '', s, searchText);
     if (!answer) return; // 保險用，現在每條路都會回訊息，不應該是 null
-    // 不管多慢都試著回（replyToken 建議 1 分鐘內用，超過不保證成功；過期了 LINE 會拒絕，replyLine 會記在 log 裡）
-    replyLine(token, answer, s);
+    // 不管多慢都試著回（replyToken 建議 1 分鐘內用，超過不保證成功）；
+    // 回覆被拒就改用推送，答案才不會不見。
+    replyOrPush(token, answer, s, isGroup ? groupId : src.userId);
     return;
   }
 
@@ -1255,13 +1279,13 @@ function handleEventInner(ev) {
     if (isGroup && !isAllowed(groupId, src.userId)) return;
     if (isGroup && !s.autoCheck) return; // 主動監控關掉時，群組圖片只接受手動觸發（回覆指定查核）
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
-    const imageB64 = downloadLineImage(msg.id);
-    if (!imageB64) {
-      replyLine(token, '圖片下載失敗，請再傳一次。', s);
+    const img = downloadLineImage(msg.id);
+    if (!img.ok) {
+      replyLine(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s);
       return;
     }
-    const answer = askGemini('請查核這張圖片裡的內容。', { mimeType: 'image/jpeg', data: imageB64 }, s);
-    if (answer) replyLine(token, answer, s);
+    const answer = askGemini('請查核這張圖片裡的內容。', { mimeType: 'image/jpeg', data: img.data }, s);
+    if (answer) replyOrPush(token, answer, s, isGroup ? groupId : src.userId);
     return;
   }
 
@@ -2291,24 +2315,28 @@ function friendlyGeminiError(code, body, model) {
 }
 
 // ---------- LINE ----------
+// 下載 LINE 圖片。回傳 { ok: true, data } 或 { ok: false, reason }，
+// reason：'failed' 下載失敗，'tooBig' 超過 Gemini 內嵌上限（跟影片同一個上限）。
 function downloadLineImage(messageId) {
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
-  if (!token || !messageId) return '';
+  if (!token || !messageId) return { ok: false, reason: 'failed' };
   try {
     const res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
       headers: { Authorization: 'Bearer ' + token },
       muteHttpExceptions: true
     });
-    if (res.getResponseCode() !== 200) { console.log('下載圖片失敗，狀態碼：' + res.getResponseCode()); return ''; }
-    return Utilities.base64Encode(res.getContent());
+    if (res.getResponseCode() !== 200) { console.log('下載圖片失敗，狀態碼：' + res.getResponseCode()); return { ok: false, reason: 'failed' }; }
+    const bytes = res.getContent();
+    if (bytes.length > VIDEO_MAX_BYTES) return { ok: false, reason: 'tooBig' };
+    return { ok: true, data: Utilities.base64Encode(bytes) };
   } catch (err) {
     console.log('下載圖片失敗: ' + err);
-    return '';
+    return { ok: false, reason: 'failed' };
   }
 }
 
 // 下載 LINE 影片。回傳 { ok: true, data, mimeType }，或 { ok: false, reason }。
-// reason：'failed' 下載失敗，'preparing' 還在轉檔，'tooBig' 超過 20MB。
+// reason：'failed' 下載失敗，'preparing' 還在轉檔，'tooBig' 超過上限。
 // 影片剛傳來時可能還在準備：第一次抓到 202，就去問轉檔狀態，最多等 10 秒。
 function downloadLineVideo(messageId) {
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
@@ -2353,19 +2381,20 @@ function downloadLineVideo(messageId) {
 
 // 影片查核共用流程：下載 → 太大 / 準備中 / 失敗各回一句話 → 交給 Gemini → 回覆。
 // 回覆失敗（例如 replyToken 過期，LINE 拒絕）就改用推送，答案才不會不見。
-function checkVideo(token, messageId, pushTo, s) {
+// question 是使用者回覆指定時打的問題（沒有就用預設問法）。
+function checkVideo(token, messageId, pushTo, s, question) {
   const dl = downloadLineVideo(messageId);
   if (!dl.ok) {
     // 錯誤訊息也要走回覆失敗改推播：影片這條路最慢，最容易超過回覆期限，
     // 只回覆不推播的話，使用者等半天什麼都收不到。
     let errMsg = '';
-    if (dl.reason === 'tooBig') errMsg = '影片太大（超過 20MB，大約 1 分鐘的 720p 影片），無法查核。';
+    if (dl.reason === 'tooBig') errMsg = '影片太大（超過 14MB，大約 45 秒的 720p 影片），無法查核。';
     else if (dl.reason === 'preparing') errMsg = '影片還在準備中，請等一下再傳一次。';
     else errMsg = '影片下載失敗，請再傳一次。';
     if (!replyLine(token, errMsg, s) && pushTo) { if (pushLine(pushTo, errMsg)) markEventDone(token); }
     return;
   }
-  const answer = askGemini('請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
+  const answer = askGemini(question || '請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
   if (!answer) return;
   if (!replyLine(token, answer, s) && pushTo) { if (pushLine(pushTo, answer)) markEventDone(token); }
 }
@@ -2420,6 +2449,15 @@ function markEventDone(token) {
 function replyLine(replyToken, text, s) {
   s = s || settings();
   return replyMessages(replyToken, [{ type: 'text', text: truncateForLine(text, s) }]);
+}
+
+// 先回覆，回覆被拒（replyToken 過期等）就改用推送，答案才不會不見。
+// 查核慢的時候（抓連結、搜尋、重試）很容易超過回覆期限；
+// 推送算額度，但只在回覆失敗時才推，總比使用者什麼都收不到好。
+function replyOrPush(replyToken, text, s, pushTo) {
+  if (replyLine(replyToken, text, s)) return true;
+  if (pushTo && pushLine(pushTo, text)) { markEventDone(replyToken); return true; }
+  return false;
 }
 
 // Flex 卡片回覆。萬一卡片被 LINE 拒絕，改回文字版設定（至少擁有者還能改）。

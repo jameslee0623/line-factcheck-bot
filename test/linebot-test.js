@@ -3767,6 +3767,46 @@ t('281. listModels follows pagination so monthly check sees every model', () => 
   eq(page, 2, 'two pages fetched');
 });
 
+t('282. video 16MiB gets the too-big message, not a generic Gemini error', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.state.videoBytes = 16 * 1024 * 1024;
+  e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
+  assert(replyTexts(e)[0].indexOf('影片太大') !== -1, 'too-big msg: ' + replyTexts(e)[0]);
+  eq(geminiCalls(e).length, 0, 'no Gemini call for oversized video');
+});
+
+t('283. text answer falls back to push when the reply token is rejected', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.replyCode = 500;
+  e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  eq(e.pushes.length, 1, 'one push fallback');
+  assert(e.pushes[0].messages[0].text.indexOf('查核答案') !== -1, 'push carries the answer');
+});
+
+t('284. quoted image respects the IMAGE switch; quoted question is preserved', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('IMAGE', '0');
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'image' } }));
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '查 這張圖說的藥真的有效嗎', quotedMessageId: 'm1' } }));
+  eq(geminiCalls(e).length, 0, 'no Gemini call while image switch off');
+  assert(replyTexts(e).some(t => t.indexOf('圖片查核目前是關的') !== -1), 'told it is off: ' + replyTexts(e).join(' / '));
+  const e2 = fresh();
+  e2.props.set('GEMINI_API_KEY', 'k');
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'image' } }));
+  const before = geminiCalls(e2).length;
+  e2.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '查 這張圖說的藥真的有效嗎', quotedMessageId: 'm1' } }));
+  const q = geminiQuestion(e2, before);
+  assert(q.indexOf('這張圖說的藥真的有效嗎') !== -1, 'user question reaches Gemini: ' + q.slice(0, 200));
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
