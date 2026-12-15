@@ -327,7 +327,7 @@ t('6. 400 API_KEY_INVALID -> no retry, error message', () => {
   e.state.gemini = () => e.resp(400, { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'API key not valid. Please pass a valid API key.' } });
   e.sb.handleEvent(groupEv({ text: '查 x' }));
   eq(geminiCalls(e).length, 1, 'one call only: 400 is not retryable, bad key skips no-search retry');
-  assert(replyTexts(e)[0].indexOf('查核服務出錯了（400）') !== -1, '400 msg');
+  assert(replyTexts(e)[0].indexOf('Gemini 金鑰無效') !== -1, 'key msg');
 });
 
 t('7. 400 other -> no-search retry succeeds, note appended', () => {
@@ -4123,6 +4123,38 @@ t('312. round2: panel await state does not eat a plain question', () => {
   e.sb.handleEvent(msgEv({ text: '台積電會倒嗎？' }));
   assert(!e.props.get('SYSTEM_PROMPT'), 'question not saved as prompt');
   assert(e.replies.length >= 2, 'question answered instead');
+});
+
+t('313. round2: verifyModel 200 without text is alive', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.state.gemini = () => e.resp(200, { candidates: [{ content: { parts: [] }, finishReason: 'MAX_TOKENS' }] });
+  eq(e.sb.verifyModel('gemini-3.5-flash-lite', 'k'), true, 'thinking-only 200 counts alive');
+});
+
+t('314. round2: dangling citations stripped, empty answer guarded', () => {
+  const e = fresh();
+  const out = e.sb.attachSources('結論 [1] 和 [7]。', [{ title: 'A', url: 'https://a.example' }], 8, true);
+  assert(out.indexOf('[7]') === -1, 'dangling [7] removed: ' + out);
+  assert(out.indexOf('[1]') !== -1, 'valid [1] kept');
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.state.gemini = () => e.resp(200, { candidates: [{ content: { parts: [{ text: '   ' }] } }] });
+  const ans = e.sb.askGemini('問題', '', e.sb.settings(), '問題');
+  assert(ans && ans.trim().length > 0, 'whitespace answer becomes a real message: ' + ans);
+});
+
+t('315. round2: monthly check notifies owner on switch and on failure', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.state.modelList = [
+    { name: 'models/gemini-4.0-flash', supportedGenerationMethods: ['generateContent'] },
+    { name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
+  ];
+  e.sb.monthlyModelCheck();
+  eq(e.props.get('GEMINI_MODEL'), 'gemini-4.0-flash', 'switched');
+  assert(e.pushes.some(p => JSON.stringify(p).indexOf('已換成') !== -1), 'owner notified of switch');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

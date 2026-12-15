@@ -1950,7 +1950,9 @@ function rankFlashModels(models, lite) {
   }
   cands.sort(function (a, b) {
     const va = ver(a.name), vb = ver(b.name);
-    return (vb[0] - va[0]) || (vb[1] - va[1]);
+    // 同版本時別名（gemini-3.8-flash）排在日期快照（-001）前面：
+    // 快照退役得早，選它會多一輪換模型。
+    return (vb[0] - va[0]) || (vb[1] - va[1]) || (a.name.length - b.name.length);
   });
   return cands.map(function (m) { return m.name; });
 }
@@ -1969,9 +1971,10 @@ function verifyModel(name, key) {
     });
     if (res.getResponseCode() !== 200) return false;
     recordGeminiCall(name); // 守望 ping 也是 generateContent，成功才算進額度
-    const data = JSON.parse(res.getContentText());
-    const cand = (data.candidates || [])[0];
-    return !!(cand && cand.content && (cand.content.parts || []).some(function (p) { return p.text; }));
+    // 200 就證明模型和金鑰能用。不要再要求有文字：思考型模型可能把
+    // 5 個輸出額度全花在思考、回 200 卻沒文字，那是健康的模型，
+    // 以前會被誤判成死掉（守望者假警報、每月檢查跳過能用的模型）。
+    return true;
   } catch (e) {
     return false;
   }
@@ -1993,9 +1996,12 @@ function monthlyModelCheck() {
       if (picked) {
         console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
         setProp('GEMINI_MODEL', picked);
+        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新主要模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.model + ' 已退役，但找不到可用的 Flash 模型');
+        // 換不了要通知擁有者：不然接下來一個月回答全走備用模型，沒人知道。
+        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，但找不到可用的新模型，回答會先用備用模型，請檢查。');
       }
     } else {
       console.log('每月模型檢查：主要模型 ' + s.model + ' 還在，不換');
@@ -2010,9 +2016,11 @@ function monthlyModelCheck() {
       if (picked) {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
         setProp('GEMINI_MODEL_FALLBACK', picked);
+        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新備用模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，但找不到可用的 Flash-Lite 模型');
+        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，但找不到可用的新模型，請檢查。');
       }
     } else {
       console.log('每月模型檢查：備用模型 ' + s.fallback + ' 還在，不換');
@@ -2064,8 +2072,9 @@ function ensureMonthlyTrigger() {
 // ---------- 守望者（自己檢查自己） ----------
 // 每 15 分鐘跑一次。只試備用模型 Lite（每天 500 次）；主要模型每天只有
 // 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，連續失敗
-// 2 次才 push 通知擁有者，避免一次短暫 503 就吵人。通知發出去後
-// 計數歸零，還在壞的話 30 分鐘後會再通知一次。推播計入每月 200 則免費額度。
+// 2 次才 push 通知擁有者，避免一次短暫 503 就吵人。通知一天最多一則
+// （見 watchdogAlert），失敗計數在故障期間繼續累計、恢復才歸零。
+// 推播計入每月 200 則免費額度。
 // 注意：只看備用模型，所以備用模型壞了、主要模型還好的時候也會通知——
 // 那時機器人還能回答，只是備用沒了，主要模型的 20 次用完就會全停。
 function pushLine(userId, text) {
@@ -2133,7 +2142,9 @@ function lineQuota() {
       method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
     });
     if (c.getResponseCode() !== 200) return null;
-    return { limit: quota.type === 'none' ? null : quota.value, used: JSON.parse(c.getContentText()).totalUsage };
+    const used = JSON.parse(c.getContentText()).totalUsage;
+    if (typeof used !== 'number') return null;
+    return { limit: quota.type === 'none' ? null : (typeof quota.value === 'number' ? quota.value : null), used: used };
   } catch (err) {
     console.log('查推播額度失敗: ' + err);
     return null;
@@ -2231,8 +2242,10 @@ function ensureWatchdogTrigger() {
 // 模型自己寫的「資料來源：」清單編號常常對不上（會漏 [1]、多出沒引用的編號），
 // 機器人有真正的來源時，先把模型寫的那段拿掉，再附上真正的清單。
 function stripModelSources(text) {
-  const i = (text || '').search(/\n\s*資料來源\s*[：:]/);
-  return i === -1 ? text : text.slice(0, i).trim();
+  // 模型自己寫的來源清單有幾種開頭寫法，都要拿掉，機器人附真的清單。
+  const m = (text || '').match(/(^|\n)\s*(資料來源|參考資料)\s*[：:]/);
+  if (!m) return text;
+  return text.slice(0, m.index).trim();
 }
 
 function formatSourceList(items) {
@@ -2246,7 +2259,7 @@ function formatSourceList(items) {
 // 這樣內文的 [1]、[2] 一定找得到。沒有真正的來源就不附（也不編）。
 // 數量是面板設定：超過就只取前面幾則（沒有搜尋時 Gemini 自己附的來源也一樣）。
 // 清單關掉時，內文的 [1]、[2] 也一起拿掉，不然編號指不到清單會讓人困惑；
-// 只有 1 到 8 的編號才拿掉，年份這種 [2024] 不動。
+// 只有 1 到 99 的編號才拿掉，年份這種 [2024] 不動。
 function stripCitationMarkers(text) {
   return (text || '').replace(/\[(\d{1,2})(?:\s*,\s*\d{1,2})*\]/g, '').replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
 }
@@ -2255,7 +2268,11 @@ function attachSources(text, items, limit, showSources) {
   items = (items || []).slice(0, limit || (items || []).length);
   // 沒有真來源時，模型自己編的 [1] 編號和來源清單也要拿掉，不能留著騙人。
   if (!items.length) return stripCitationMarkers(stripModelSources(text));
-  return stripModelSources(text) + '\n\n資料來源：\n' + formatSourceList(items);
+  // 指到清單外的編號（清單 3 則、內文寫 [7]）也要拿掉，不然編號指到空氣。
+  const body = stripModelSources(text).replace(/\[(\d{1,2})\]/g, function (m, n) {
+    return parseInt(n, 10) <= items.length ? m : '';
+  });
+  return body + '\n\n資料來源：\n' + formatSourceList(items);
 }
 
 // 先讀內容：圖片用備用模型讀出圖裡的文字；影片用備用模型寫出說了什麼、發生了什麼。
@@ -2311,6 +2328,17 @@ function askGemini(question, media, s, searchQuery) {
   } else if (!media && searchQuery) {
     rawText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
     if (s.exa) queryText = rawText;
+    // 只有裸連結、內文又讀不到時，rawText 是空的、完全不搜尋，
+    // 回答就沒有任何即時來源。拿網址路徑裡的標題字去搜，至少有線索。
+    if (s.exa && !queryText) {
+      const slugUrl = firstUrl(searchQuery);
+      if (slugUrl) {
+        let slug = '';
+        try { slug = decodeURIComponent(urlPath(slugUrl)); } catch (e) { slug = urlPath(slugUrl); }
+        slug = slug.replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
+        if (slug.length >= 4) queryText = slug;
+      }
+    }
   }
   // 超過上限不直接切掉（會丟掉後面的重點），先請備用模型濃縮成摘要再搜。
   if (queryText.length > (s.maxSearchQueryChars || SEARCH_QUERY_MAX_CHARS)) queryText = summarizeForSearch(queryText, s);
@@ -2320,7 +2348,9 @@ function askGemini(question, media, s, searchQuery) {
     searchItems = exaSearch(queryText, s);
     // 沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
     // 訊息裡的連結本身不受影響——那是要查核的對象，不是來源。
-    if (!isChinaTopic(queryText)) {
+    // 中國話題只看搜尋問題開頭（摘要或原文前段）：整篇文章掃一遍的話，
+    // 一句路過的「中國」就會放行 .cn 來源給無關的主張。
+    if (!isChinaTopic(queryText.slice(0, 500))) {
       const before = searchItems.length;
       searchItems = searchItems.filter(function (r) { return !isBlockedSource(r.url); });
       if (searchItems.length < before) console.log('已過濾 ' + (before - searchItems.length) + ' 則 .cn / 官媒來源');
@@ -2351,13 +2381,30 @@ function askGemini(question, media, s, searchQuery) {
     if (summary) q = q + '\n\n全文摘要（內文超過 4000 字，後面的內容也在摘要裡）：\n' + summary;
   }
 
+  // Grounding 來源也要過同一套過濾：Exa 結果有擋 .cn/官媒/不可靠名單，
+  // Google 搜尋工具附的來源不能繞過去進機器人自己的清單。
+  function cleanSources(items) {
+    return (items || []).filter(function (it) {
+      if (isDenylisted(it.url)) return false;
+      if (!isChinaTopic(queryText.slice(0, 500)) && isBlockedSource(it.url)) return false;
+      return true;
+    });
+  }
+  function finishAnswer(text, items) {
+    const out = attachSources(text, items, s.maxSources, s.showSources);
+    // 剝完編號/清單變空字串的回答不能送：LINE 會拒絕空訊息，使用者什麼都收不到。
+    return out && out.trim() ? out : '查核服務這次沒有產生回答，晚點再試一次。';
+  }
+
   const res = callGeminiModel(primary, key, q, media, s, !searched);
-  if (res.ok) return attachSources(res.text, searched ? searchItems : res.sources, s.maxSources, s.showSources);
+  if (res.ok) return finishAnswer(res.text, searched ? searchItems : cleanSources(res.sources));
 
   // 可以換備用模型試試的錯誤：429（額度用完）、404（型號退役）、5xx（Google 那邊暫時出錯）、0（連不上或回應壞掉）
   // 400/403 也換備用模型試：可能是主要模型自己的限制，備用模型能回答。
   // 金鑰錯誤除外——換模型也沒用。
-  const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code >= 500 ||
+  // -3（思考吃光輸出額度、沒寫出字）也換備用模型試：可能是主要模型的
+  // 思考預算問題，備用模型寫得出來。-2（安全擋下）不換，換了多半也擋。
+  const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code === -3 || res.code >= 500 ||
     ((res.code === 400 || res.code === 403) && !/API_KEY_INVALID|API key not valid/i.test(res.body || ''));
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
@@ -2369,7 +2416,7 @@ function askGemini(question, media, s, searchQuery) {
       if (!searched && !fallbackTools && !(res2.sources || []).length) {
         res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
       }
-      return attachSources(res2.text, searched ? searchItems : res2.sources, s.maxSources, s.showSources);
+      return finishAnswer(res2.text, searched ? searchItems : cleanSources(res2.sources));
     }
     return friendlyGeminiError(res2.code, res2.body, fallback);
   }
@@ -2390,7 +2437,10 @@ function callGeminiModel(model, key, question, media, s, useTools, raw) {
   // 重試也失敗時回傳重試的錯誤（最新的才準）：回傳原本的錯誤會把真正的
   // 429 / 503 / 404 蓋掉，askGemini 就不會換備用模型試。
   // 第一次就沒用搜尋工具時，重試會是一模一樣的請求，所以不重試。
-  if (useTools && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid/i.test(res.body)) {
+  // 429 且標記是每天額度用完時，拿掉工具重試也一樣 429，白打一次：
+  // 直接回錯誤，讓 askGemini 換備用模型。
+  const dailyQuota = res.code === 429 && /PerDay/i.test(res.body || '');
+  if (useTools && !dailyQuota && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid/i.test(res.body)) {
     console.log(res.code + '，改用無搜尋重試');
     const res2 = tryOnce(model, key, question, media, false, s, raw);
     if (res2.ok) {
@@ -2423,7 +2473,9 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
   }
   const payload = {
     contents: [{ parts: parts }],
-    generationConfig: { maxOutputTokens: s.maxOutputTokens }
+    // 輔助呼叫（讀圖/摘要）不要被回答長度上限卡住：擁有者把上限調低時，
+    // OCR 和摘要會被截斷，搜尋問題默默變差。
+    generationConfig: { maxOutputTokens: raw ? Math.max(s.maxOutputTokens, 2048) : s.maxOutputTokens }
   };
   // 注意：temperature 在 Gemini 3.6 之後的模型會被忽略，Google 說未來會直接回 400，所以不送。
   if (useTools) payload.tools = [{ googleSearch: {} }];
@@ -2462,7 +2514,7 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
   const text = cand && cand.content
     ? (cand.content.parts || []).map(function (p) { return p.text || ''; }).join('')
     : '';
-  if (!text) {
+  if (!text.trim()) { // 只有空白也算沒回答：送出去 LINE 會拒絕，使用者什麼都收不到
     // 內容被安全機制擋下跟連不上是兩回事：不要當連線失敗重試燒額度，
     // 也不要跟使用者說「連不上」。
     const blockReason = (data.promptFeedback && data.promptFeedback.blockReason) || '';
@@ -2503,6 +2555,11 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
 // 並行執行偶爾會互相蓋掉一次，計數只用來判斷 429 種類，差一次沒關係，所以不用鎖。
 function recordGeminiCall(model) {
   if (!model) return;
+  // 計數是附帶工作：屬性寫入失敗（總量接近 500KB 上限等）不能把
+  // Gemini 已經產生的回答丟掉、換成錯誤訊息。
+  try { recordGeminiCallInner(model); } catch (e) { console.log('記錄 Gemini 呼叫失敗（不影響回答）：' + e); }
+}
+function recordGeminiCallInner(model) {
   const d = new Date();
   const today = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
   const dayKey = 'GEM_DAY_' + model;
@@ -2560,6 +2617,7 @@ function friendlyGeminiError(code, body, model) {
     }
     return '免費額度暫時用完了，等一會兒再試，如果還是不行就明天再試。';
   }
+  if (/API_KEY_INVALID|API key not valid/i.test(body || '')) return 'Gemini 金鑰無效，請管理員檢查 GEMINI_API_KEY 設定。';
   if (code === 404) return '模型名稱可能已退役，機器人會在每月檢查時自動換一個新的模型。';
   if (code) return '查核服務出錯了（' + code + '），晚點再試。';
   return '查核服務暫時連不上，晚點再試一次。';
