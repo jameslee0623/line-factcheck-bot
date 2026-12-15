@@ -1673,13 +1673,25 @@ function listModels() {
   const key = prop('GEMINI_API_KEY', '');
   if (!key) return null;
   try {
-    const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models?key=' + encodeURIComponent(key), { muteHttpExceptions: true });
-    if (res.getResponseCode() !== 200) {
-      console.log('列出模型失敗 ' + res.getResponseCode());
-      return null;
+    // 要讀完整份清單：只讀第一頁的話，模型清單變長後目前用的模型可能落在
+    // 第二頁，每月檢查會誤判它已退役、默默換掉。pageSize 拉到上限，
+    // 還有下一頁就跟著 nextPageToken 繼續讀。
+    const all = [];
+    let pageToken = '';
+    for (let page = 0; page < 10; page++) {
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=' + encodeURIComponent(key) +
+        (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : '');
+      const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      if (res.getResponseCode() !== 200) {
+        console.log('列出模型失敗 ' + res.getResponseCode());
+        return null;
+      }
+      const data = JSON.parse(res.getContentText());
+      (data.models || []).forEach(function (m) { all.push(m); });
+      pageToken = data.nextPageToken || '';
+      if (!pageToken) break;
     }
-    const data = JSON.parse(res.getContentText());
-    return (data.models || []).map(function (m) {
+    return all.map(function (m) {
       return { name: (m.name || '').replace(/^models\//, ''), methods: m.supportedGenerationMethods || [] };
     }).filter(function (m) { return m.name; });
   } catch (e) {
@@ -1907,16 +1919,35 @@ function pingHealthchecks() {
   }
 }
 
+// 守望者警報一天最多推一則：持續故障時每 30 分鐘推一則，
+// 一天 48 則、四天就把每月 200 則免費推播額度燒光，之後的警報和答案推播全死。
+// 第一次警報照樣快（連續失敗 2 次就推），之後同一場故障每天提醒一次。
+function watchdogAlert(ownerId, message) {
+  if (!ownerId) {
+    console.log('守望者：沒有擁有者，無法推播通知');
+    return;
+  }
+  const last = Date.parse(prop('WATCHDOG_ALERTED_AT', '')) || 0;
+  if (Date.now() - last < 24 * 60 * 60 * 1000) return;
+  if (pushLine(ownerId, message)) {
+    setProp('WATCHDOG_ALERTED_AT', new Date().toISOString());
+  }
+}
+
 function watchdogCheck() {
   const s = settings();
   const key = prop('GEMINI_API_KEY', '');
-  pingHealthchecks();
   if (!key) {
+    // 沒設金鑰 = 機器人不能查核，不要 ping Healthchecks 假裝健康：
+    // 不 ping，外部監控才會寄信警告；同時推播擁有者（一天最多一則）。
     console.log('守望者：沒設 GEMINI_API_KEY，無法檢查');
+    watchdogAlert(s.ownerId, '查核機器人沒有設定 GEMINI_API_KEY，無法查核，請檢查。');
     return;
   }
+  pingHealthchecks();
   if (verifyModel(s.fallback, key)) {
     setProp('WATCHDOG_FAILS', '0');
+    setProp('WATCHDOG_ALERTED_AT', '');
     setProp('WATCHDOG_LAST_OK', new Date().toISOString());
     return;
   }
@@ -1924,13 +1955,7 @@ function watchdogCheck() {
   setProp('WATCHDOG_FAILS', String(fails));
   console.log('守望者：備用模型連不上，連續失敗 ' + fails + ' 次');
   if (fails < 2) return;
-  if (!s.ownerId) {
-    console.log('守望者：沒有擁有者，無法推播通知');
-    return;
-  }
-  if (pushLine(s.ownerId, '查核機器人連不上 Gemini 備用模型，請檢查。')) {
-    setProp('WATCHDOG_FAILS', '0');
-  }
+  watchdogAlert(s.ownerId, '查核機器人連不上 Gemini 備用模型，請檢查。');
 }
 
 // 手動備用：設定面板打開時會自動建立排程，這個函數是在編輯器裡手動建立用的，跑兩次不會重複。

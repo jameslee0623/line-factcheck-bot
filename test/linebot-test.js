@@ -1740,7 +1740,7 @@ t('120. watchdog: both models fail once, no push yet, fails is 1', () => {
   eq(e.props.get('WATCHDOG_FAILS'), '1', 'fails is 1');
 });
 
-t('121. watchdog: both models fail twice, push sent to owner, fails reset', () => {
+t('121. watchdog: both models fail twice, push sent to owner once', () => {
   const e = fresh();
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('GEMINI_API_KEY', 'test-key');
@@ -1752,7 +1752,11 @@ t('121. watchdog: both models fail twice, push sent to owner, fails reset', () =
   eq(e.pushes.length, 1, 'one push on second failure');
   eq(e.pushes[0].to, 'Uowner', 'push goes to owner');
   assert(e.pushes[0].messages[0].text.indexOf('連不上 Gemini') !== -1, 'alert text: ' + e.pushes[0].messages[0].text);
-  eq(e.props.get('WATCHDOG_FAILS'), '0', 'fails reset after alert');
+  // 持續故障不能每 30 分鐘推一則燒額度：同一天只推一則，失敗次數繼續累計
+  e.sb.watchdogCheck();
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 1, 'no repeat push within 24h');
+  eq(e.props.get('WATCHDOG_FAILS'), '4', 'fails keep counting during outage');
 });
 
 t('122. watchdog: both fail but no owner, no push and no crash', () => {
@@ -3729,6 +3733,38 @@ t('279. await_number rejects partial numbers', () => {
   eq(e.props.has('AUTO_MIN_CHARS'), false, '200.9 not saved as 200');
   e.sb.handleEvent(msgEv({ text: '200' }));
   eq(e.props.get('AUTO_MIN_CHARS'), '200', 'clean number saves');
+});
+
+t('280. watchdog: missing Gemini key alerts owner and does not ping Healthchecks', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 'test-token');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/abc');
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 1, 'owner alerted about missing key');
+  assert(e.pushes[0].messages[0].text.indexOf('GEMINI_API_KEY') !== -1, 'alert names the key');
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 0, 'no fake-healthy ping');
+  e.sb.watchdogCheck();
+  eq(e.pushes.length, 1, 'still one alert per day');
+});
+
+t('281. listModels follows pagination so monthly check sees every model', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  // 第一頁沒有目前模型、帶 nextPageToken；第二頁才有
+  let page = 0;
+  const origFetch = e.sb.UrlFetchApp.fetch;
+  e.sb.UrlFetchApp.fetch = (url, opts) => {
+    if (url.indexOf('/v1beta/models') !== -1) {
+      page++;
+      if (page === 1) return e.resp(200, { models: [{ name: 'models/gemini-9.9-flash', supportedGenerationMethods: ['generateContent'] }], nextPageToken: 'tok2' });
+      return e.resp(200, { models: [{ name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] }] });
+    }
+    return origFetch(url, opts);
+  };
+  const names = e.sb.listModels().map(m => m.name);
+  assert(names.indexOf('gemini-3.8-flash') !== -1, 'second page model included: ' + names.join(','));
+  eq(page, 2, 'two pages fetched');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
