@@ -221,6 +221,12 @@ function agoText(min) {
 // 就看到每一項設定是正常還是有問題，部署好但機器人不回時先看這裡。
 // 這個頁面只顯示狀態，不會顯示任何金鑰；也不用先接好 LINE 才能看，
 // 只要部署存在就能開。但部署本身還沒建立時，當然也打不開。
+function setupExaCachedOk() {
+  try {
+    const v = CacheService.getScriptCache().get('setup_exa_ok');
+    return !!v && v === String(prop('EXA_API_KEY', '').length);
+  } catch (e) { return false; }
+}
 function setupPage() {
   const rows = [];
   function row(name, level, detail) { rows.push({ name: name, level: level, detail: detail }); }
@@ -353,7 +359,7 @@ function setupPage() {
     row('Exa 搜尋', 'warn', '已關閉（沒開也沒關係，仍可回答）');
   } else if (!prop('EXA_API_KEY', '')) {
     row('Exa 搜尋', 'warn', '未設定（沒有即時搜尋，仍可回答）');
-  } else if (CacheService.getScriptCache().get('setup_exa_ok')) {
+  } else if (setupExaCachedOk()) {
     // 10 分鐘內測過就不要再花一次搜尋額度：這頁沒上鎖，
     // 有人一直重新整理會把 Exa 免費額度燒光。
     row('Exa 搜尋', 'ok', '有效（10 分鐘內測過）');
@@ -366,7 +372,7 @@ function setupPage() {
         muteHttpExceptions: true
       });
       if (exa.getResponseCode() === 200) {
-        try { CacheService.getScriptCache().put('setup_exa_ok', '1', 600); } catch (e) {}
+        try { CacheService.getScriptCache().put('setup_exa_ok', String(prop('EXA_API_KEY', '').length), 600); } catch (e) {}
         row('Exa 搜尋', 'ok', '有效');
       } else {
         row('Exa 搜尋', 'bad', '無效，Exa 回 ' + exa.getResponseCode());
@@ -546,8 +552,15 @@ function learnGroupAndMember(src) {
     try { return Utilities.newBlob(json).getBytes().length < 8500; } catch (e) { return json.length < 3000; }
   }
   // 名字會改：學到的名字 30 天後重新抓一次，不要永遠顯示舊名字。
+  // 時間只記到聊天室一層（每個成員一筆會把屬性塞爆 9KB 上限，
+  // 之後每次寫入都丟例外、學習全停）。
   const learnedAt = jsonProp('LEARNED_AT', {});
-  const stale = function (key) { return !learnedAt[key] || Date.now() - learnedAt[key] > 30 * 86400000; };
+  const stale = function () { return !learnedAt[chatId] || Date.now() - learnedAt[chatId] > 30 * 86400000; };
+  function markLearned() {
+    learnedAt[chatId] = Date.now();
+    const json = JSON.stringify(learnedAt);
+    if (fitsProp(json)) { try { setProp('LEARNED_AT', json); } catch (e) {} }
+  }
   // 學習是附帶工作，絕對不能讓它弄壞訊息處理：名單 JSON 會隨成員變多而長大，
   // 超過 Script Properties 單一值 9KB 上限時 setProp 會丟例外。
   // 丟例外就記 log 跳過這次學習，訊息照常處理。
@@ -556,35 +569,39 @@ function learnGroupAndMember(src) {
     // 形狀不對（手動改壞成字串/陣列）時寫入會默默失效、每則訊息都重抓；
     // 當成空的重新學，寫回去就修好了。
     if (!names || typeof names !== 'object' || Array.isArray(names)) names = {};
-    if ((!names[chatId] || stale('g:' + chatId)) && !recentlyFailed('g:' + chatId)) {
+    if ((!names[chatId] || stale()) && !recentlyFailed('g:' + chatId)) {
       const g = lineGet(kind + '/' + encodeURIComponent(chatId) + '/summary', token);
       if (g && g.groupName) {
         names[chatId] = g.groupName;
         const json = JSON.stringify(names);
         if (fitsProp(json)) {
           setProp('GROUP_NAMES', json);
-          learnedAt['g:' + chatId] = Date.now();
-          setProp('LEARNED_AT', JSON.stringify(learnedAt));
-        } else console.log('群組名單太大了，不再學習新群組（' + json.length + ' 字）');
-      } else if (!names[chatId]) {
-        learnFailed('g:' + chatId);
+          markLearned();
+        } else {
+          console.log('群組名單太大了，不再學習新群組（' + json.length + ' 字）');
+          learnFailed('g:' + chatId);
+        }
+      } else {
+        learnFailed('g:' + chatId); // 刷新失敗也記，不要每則訊息重打接口
       }
     }
     if (src.userId) {
       const key = 'GROUP_MEMBERS_' + chatId;
       let members = jsonProp(key, {});
       if (!members || typeof members !== 'object' || Array.isArray(members)) members = {};
-      if ((!members[src.userId] || stale('m:' + chatId + ':' + src.userId)) && !recentlyFailed('m:' + chatId + ':' + src.userId)) {
+      if ((!members[src.userId] || stale()) && !recentlyFailed('m:' + chatId + ':' + src.userId)) {
         const m = lineGet(kind + '/' + encodeURIComponent(chatId) + '/member/' + encodeURIComponent(src.userId), token);
         if (m && m.displayName) {
           members[src.userId] = m.displayName;
           const json = JSON.stringify(members);
           if (fitsProp(json)) {
             setProp(key, json);
-            learnedAt['m:' + chatId + ':' + src.userId] = Date.now();
-            setProp('LEARNED_AT', JSON.stringify(learnedAt));
-          } else console.log('成員名單太大了，不再學習新成員（' + json.length + ' 字）');
-        } else if (!members[src.userId]) {
+            markLearned();
+          } else {
+            console.log('成員名單太大了，不再學習新成員（' + json.length + ' 字）');
+            learnFailed('m:' + chatId + ':' + src.userId);
+          }
+        } else {
           learnFailed('m:' + chatId + ':' + src.userId);
         }
       }
@@ -602,10 +619,10 @@ const _allowMemo = {};
 function allowMap(groupId) {
   const raw = prop('ALLOW_' + groupId, '');
   // 面板成員卡每一列都問一次，同一份 JSON 不要重複解析幾十次。
-  if (_allowMemo[groupId] && _allowMemo[groupId].raw === raw) return _allowMemo[groupId].map;
+  if (_allowMemo[groupId] && _allowMemo[groupId].raw === raw) { const m = _allowMemo[groupId].map; return m ? Object.assign({}, m) : m; }
   const map = allowMapInner(groupId, raw);
   _allowMemo[groupId] = { raw: raw, map: map };
-  return map;
+  return map ? Object.assign({}, map) : map;
 }
 function allowMapInner(groupId, raw) {
   if (!raw) return null; // 沒設名單 = 全部人都可以（原本的行為）
@@ -680,7 +697,7 @@ function fetchLinkText(url) {
         if (k.toLowerCase() === 'content-length') clen = parseInt(h[k], 10) || 0;
       });
     } catch (e) { ctype = ''; }
-    // 太大的頁面先看標頭就跳過，不要整份下載進記憶體才切。
+    // 太大的頁面看標頭跳過解碼和處理（下載已經發生了，省的是後面）。
     if (clen > 3000000) {
       console.log('連結內容太大（' + clen + ' bytes），不讀內文：' + url);
       return '';
@@ -717,7 +734,7 @@ function fetchLinkText(url) {
       if (body.charAt(0) === '#') {
         const code = body.charAt(1) === 'x' || body.charAt(1) === 'X'
           ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
-        return (code > 0 && code < 0x110000) ? String.fromCodePoint(code) : m;
+        return (code > 0 && code < 0x110000 && !(code >= 0xD800 && code <= 0xDFFF)) ? String.fromCodePoint(code) : m;
       }
       const v = named[body.toLowerCase()];
       return v !== undefined ? v : m;
@@ -770,11 +787,13 @@ function fetchYouTubeTranscript(url) {
   // 影片下架/私人/地區限制：playabilityStatus 不是 OK。這不是「沒有字幕」，
   // 要當讀不到講，不要讓模型以為影片存在只是沒字幕。
   const playStatus = (player.playabilityStatus || {}).status || '';
-  if (playStatus && playStatus !== 'OK') {
+  const tracks = ((player.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || [];
+  // 年齡限制/嵌入限制的影片 playabilityStatus 不是 OK，但字幕軌可能還在：
+  // 有字幕就照抓，沒有才當無法播放。
+  if (playStatus && playStatus !== 'OK' && !tracks.length) {
     console.log('YouTube 影片無法播放：' + playStatus);
     return { transcript: '', title: title, description: desc, transcriptUnknown: true, unavailable: true };
   }
-  const tracks = ((player.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || [];
   const track = pickCaptionTrack(tracks);
   if (!track) return { transcript: '', title: title, description: desc };
   try {
@@ -817,7 +836,7 @@ function pickCaptionTrack(tracks) {
     if (/^(zh|cmn|yue)/.test(lang)) sc += 100;
     else if (lang.indexOf('en') === 0) sc += 50;
     if (/hant|-tw|-hk|-mo/.test(lang)) sc += 20;
-    if (t.kind !== 'asr') sc += 10;
+    if (t.kind !== 'asr') sc += 30; // 人工字幕準確度優先於繁簡
     return sc;
   }
   return tracks.slice().sort(function (a, b) { return score(b) - score(a); })[0];
@@ -1011,8 +1030,7 @@ function decodeDenylist(text) {
   return out;
 }
 function updateCredibilityLists() {
-  // 每月排程和手動執行同時跑會交錯寫格子：整段更新在鎖裡做。
-  return withLock(updateCredibilityListsInner);
+  return updateCredibilityListsInner();
 }
 function updateCredibilityListsInner() {
   const found = {};
@@ -1102,6 +1120,11 @@ function updateCredibilityListsInner() {
   }
   // 名單一個月內不會合法地少掉一半；少一半以上表示有來源回了空的或壞的內容
   // （下載成功但內容是錯誤頁面），保留舊名單，不要把防護弄丟。
+  // 下載在鎖外（幾十秒，不能擋住訊息處理）；縮水檢查和寫格子在鎖裡，
+  // 兩個更新同時跑不會交錯寫出混合名單。
+  return withLock(function () { return writeDenylist(domains, cred1n, ubn, farmn); });
+}
+function writeDenylist(domains, cred1n, ubn, farmn) {
   const oldTotal = Object.keys(getDenylist()).length;
   if (oldTotal > 0 && domains.length < oldTotal / 2) {
     console.log('可信度名單更新取消：新名單只有 ' + domains.length + ' 個，舊名單有 ' + oldTotal + ' 個，少了一半以上，舊名單不動');
@@ -1139,8 +1162,10 @@ function getDenylist() {
   const props = PropertiesService.getScriptProperties();
   // 快取鑰匙不只看日期：同一天第二次更新（手動重跑）日期不變，
   // 格子數和第一格長度一起看，換了就重載。
-  const updated = (props.getProperty('LISTS_UPDATED') || '') + ':' +
-    (props.getProperty('DENY_COUNT') || '') + ':' + (props.getProperty('DENY_0') || '').length;
+  const denyCount = parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0;
+  const updated = (props.getProperty('LISTS_UPDATED') || '') + ':' + denyCount + ':' +
+    (props.getProperty('DENY_0') || '').length + ':' +
+    (denyCount ? (props.getProperty('DENY_' + (denyCount - 1)) || '').length : 0);
   // 每月更新後 LISTS_UPDATED 會變；同一執行裡名單換了就要重載，
   // 不然快取裡一直是舊名單（名單其實是空的也一樣：舊的空快取要重載）。
   if (_denyCache && _denyCacheUpdated === updated) return _denyCache;
@@ -1234,7 +1259,9 @@ function firstUrl(text) {
   // 在第一個中文字切斷。維基百科例外：中文條目網址本身就有中文。
   if (hostOf(url).indexOf('wikipedia.org') === -1) {
     const cjk = url.search(/[\u4e00-\u9fff]/);
-    if (cjk !== -1) url = url.slice(0, cjk);
+    // 中文後面還有 / 的是真的中文路徑（/中文版/文章），不要切成首頁；
+    // 黏在尾巴的中文（/a很好看）才切。
+    if (cjk !== -1 && url.slice(cjk).indexOf('/') === -1) url = url.slice(0, cjk);
   }
   let prev = '';
   while (url !== prev) {
@@ -1950,7 +1977,7 @@ function copyFlex(title, instruction, currentText, copyLabel, dark) {
   if (!tooLong) {
     contents.push({ type: 'button', style: 'primary', height: 'sm', action: { type: 'clipboard', label: copyLabel, clipboardText: currentText } });
   }
-  return flexBubble(title, '點下面複製目前的值', contents, null, dark);
+  return flexBubble(title, tooLong ? '目前的值太長' : '點下面複製目前的值', contents, null, dark);
 }
 
 function flexBubble(headerText, headerSub, bodyContents, headerBtn, dark) {
@@ -2231,9 +2258,11 @@ function clockTriggerExists(handler) {
     const triggers = ScriptApp.getProjectTriggers();
     for (let i = 0; i < triggers.length; i++) {
       if (triggers[i].getHandlerFunction() !== handler) continue;
-      let type = '';
-      try { type = String(triggers[i].getEventType()); } catch (e) { type = ''; }
-      if (!type || type === 'CLOCK') return true;
+      let type = null;
+      try { type = triggers[i].getEventType(); } catch (e) { type = null; }
+      if (type === null || type === undefined) return true;
+      const clock = (ScriptApp.EventType && ScriptApp.EventType.CLOCK) || 'CLOCK';
+      if (type === clock || String(type) === 'CLOCK') return true;
     }
   } catch (err) {
     console.log('檢查排程失敗: ' + err);
@@ -2459,8 +2488,12 @@ function formatSourceList(items) {
 function stripCitationMarkers(text) {
   // 只拿掉像引用編號的（1–20，來源最多 10 則）：[42] 這種可能是
   // 回答內容本身的數字（公車路線、條文編號），不要吃掉。
-  return (text || '').replace(/\[(\d{1,2})(?:\s*,\s*\d{1,2})*\]/g, function (m, n) {
-    return parseInt(n, 10) <= 20 ? '' : m;
+  return (text || '').replace(/\[([\d,\s]+)\]/g, function (m, nums) {
+    const all = nums.split(',').every(function (n) {
+      const v = parseInt(n.trim(), 10);
+      return v >= 1 && v <= 20;
+    });
+    return all ? '' : m;
   }).replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
 }
 function attachSources(text, items, limit, showSources) {
