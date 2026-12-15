@@ -231,16 +231,24 @@ function setupPage() {
       } else {
         const data = JSON.parse(wh.getContentText());
         const endpoint = data.endpoint || '';
+        // 網址裡的 ?token= 要跟 WEBHOOK_TOKEN 對得上，不然 doPost 會拒絕
+        // 每一個事件、機器人完全沒反應，但這頁以前只看網址開頭、全綠。
+        // 只比對，不顯示密鑰的值。
+        const tokenMatch = endpoint.match(/[?&]token=([^&]*)/);
+        const endpointToken = tokenMatch ? decodeURIComponent(tokenMatch[1]) : '';
+        const webhookToken = prop('WEBHOOK_TOKEN', '');
         if (!endpoint) {
           row('Webhook', 'bad', 'LINE 沒有設定 webhook 網址');
         } else if (data.active === false) {
           row('Webhook', 'bad', 'webhook 已停用（active 為 false）');
-        } else if (ownUrl && endpoint.indexOf(ownUrl) === 0) {
-          row('Webhook', 'ok', '已設定，指到這個部署');
-        } else if (!ownUrl) {
-          row('Webhook', 'ok', '已設定：' + endpoint);
+        } else if (ownUrl && endpoint.indexOf(ownUrl) !== 0) {
+          row('Webhook', 'bad', '指到別的網址：' + endpoint.split('?')[0]);
+        } else if (webhookToken && endpointToken !== webhookToken) {
+          row('Webhook', 'bad', '網址裡的密鑰不對（或沒帶 ?token=），機器人會拒絕所有訊息。請把 LINE 後台的 webhook 網址改成部署網址 + ?token= + WEBHOOK_TOKEN 的值');
+        } else if (!webhookToken && endpointToken) {
+          row('Webhook', 'warn', '網址有帶密鑰，但這裡沒設 WEBHOOK_TOKEN（不會驗證）');
         } else {
-          row('Webhook', 'bad', '指到別的網址：' + endpoint);
+          row('Webhook', 'ok', '已設定，指到這個部署' + (webhookToken ? '，密鑰正確' : ''));
         }
       }
     } catch (err) {
@@ -338,31 +346,40 @@ function setupPage() {
 
 // ---------- 設定 ----------
 // 每次收到訊息都重讀屬性，所以面板改設定立刻生效，不用重新部署。
+// 數字一律夾在面板的範圍內：手動改 Script Properties 打錯值（0、負數）
+// 不能讓機器人默默壞掉（例如 MAX_OUTPUT_TOKENS=0 會讓每次呼叫都失敗）。
+function clampNum(name, dflt, min, max) {
+  const n = numProp(name, dflt);
+  if (isNaN(n)) return dflt;
+  return Math.min(max, Math.max(min, n));
+}
 function settings() {
   // 回答字數上限會代入提示詞裡的 {ANSWER_LIMIT}（自己改過提示詞就沒有這個記號，
   // 那時面板的數字不影響自訂提示詞）。
-  const answerChars = numProp('MAX_ANSWER_CHARS', 600);
+  const answerChars = clampNum('MAX_ANSWER_CHARS', 600, 100, 2000);
   return {
     model: prop('GEMINI_MODEL', 'gemini-3.8-flash'),
     fallback: prop('GEMINI_MODEL_FALLBACK', 'gemini-3.5-flash-lite'),
     systemPrompt: prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT).split('{ANSWER_LIMIT}').join(String(answerChars)),
     triggers: splitList(prop('TRIGGERS', TRIGGERS_DEFAULT.join(','))),
-    autoMinChars: numProp('AUTO_MIN_CHARS', 200),
+    autoMinChars: clampNum('AUTO_MIN_CHARS', 200, 0, 10000),
     autoCheck: prop('AUTO_CHECK', '1') !== '0',
-    maxReplyChars: numProp('MAX_REPLY_CHARS', 5000),
-    maxOutputTokens: numProp('MAX_OUTPUT_TOKENS', 2000),
-    maxSearchQueryChars: numProp('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS),
+    maxReplyChars: clampNum('MAX_REPLY_CHARS', 5000, 100, 5000),
+    maxOutputTokens: clampNum('MAX_OUTPUT_TOKENS', 2000, 100, 65536),
+    maxSearchQueryChars: clampNum('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS, 10, 10000),
     maxAnswerChars: answerChars,
-    maxSources: numProp('MAX_SOURCES', 8),
+    maxSources: clampNum('MAX_SOURCES', 8, 1, 10),
     showSources: prop('SHOW_SOURCES', '1') !== '0',
-    rememberHours: numProp('REMEMBER_HOURS', 6),
-    rememberCount: numProp('REMEMBER_COUNT', 20),
+    rememberHours: clampNum('REMEMBER_HOURS', 6, 1, 6),
+    rememberCount: clampNum('REMEMBER_COUNT', 20, 5, 50),
     fetchLinkText: prop('FETCH_LINK_TEXT', '1') !== '0',
     image: prop('IMAGE', '1') !== '0',
     video: prop('VIDEO', '1') !== '0',
     exa: prop('EXA', '1') !== '0' && prop('EXA_API_KEY', '') !== '',
-    showChecking: prop('SHOW_CHECKING', '0') === '1',
-    dark: prop('DARK_BG', '1') === '1',
+    exaKey: prop('EXA_API_KEY', '') !== '',
+    // 開關一律「不是 0 就是開」：手動寫 true/on 也算開，不會默默變關。
+    showChecking: prop('SHOW_CHECKING', '0') !== '0',
+    dark: prop('DARK_BG', '1') !== '0',
     listsUpdated: prop('LISTS_UPDATED', ''),
     ownerId: prop('OWNER_USER_ID', '')
   };
@@ -430,24 +447,35 @@ function learnGroupAndMember(src) {
   if (!src || src.type !== 'group' || !src.groupId) return;
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) return;
-  const names = jsonProp('GROUP_NAMES', {});
-  if (!names[src.groupId]) {
-    const g = lineGet('group/' + encodeURIComponent(src.groupId) + '/summary', token);
-    if (g && g.groupName) {
-      names[src.groupId] = g.groupName;
-      setProp('GROUP_NAMES', JSON.stringify(names));
-    }
-  }
-  if (src.userId) {
-    const key = 'GROUP_MEMBERS_' + src.groupId;
-    const members = jsonProp(key, {});
-    if (!members[src.userId]) {
-      const m = lineGet('group/' + encodeURIComponent(src.groupId) + '/member/' + encodeURIComponent(src.userId), token);
-      if (m && m.displayName) {
-        members[src.userId] = m.displayName;
-        setProp(key, JSON.stringify(members));
+  // 學習是附帶工作，絕對不能讓它弄壞訊息處理：名單 JSON 會隨成員變多而長大，
+  // 超過 Script Properties 單一值 9KB 上限時 setProp 會丟例外。
+  // 丟例外就記 log 跳過這次學習，訊息照常處理。
+  try {
+    const names = jsonProp('GROUP_NAMES', {});
+    if (!names[src.groupId]) {
+      const g = lineGet('group/' + encodeURIComponent(src.groupId) + '/summary', token);
+      if (g && g.groupName) {
+        names[src.groupId] = g.groupName;
+        const json = JSON.stringify(names);
+        if (json.length < 8000) setProp('GROUP_NAMES', json);
+        else console.log('群組名單太大了，不再學習新群組（' + json.length + ' 字）');
       }
     }
+    if (src.userId) {
+      const key = 'GROUP_MEMBERS_' + src.groupId;
+      const members = jsonProp(key, {});
+      if (!members[src.userId]) {
+        const m = lineGet('group/' + encodeURIComponent(src.groupId) + '/member/' + encodeURIComponent(src.userId), token);
+        if (m && m.displayName) {
+          members[src.userId] = m.displayName;
+          const json = JSON.stringify(members);
+          if (json.length < 8000) setProp(key, json);
+          else console.log('成員名單太大了，不再學習新成員（' + json.length + ' 字）');
+        }
+      }
+    }
+  } catch (e) {
+    console.log('學習群組/成員失敗（不影響訊息處理）：' + e);
   }
 }
 
@@ -455,7 +483,16 @@ function learnGroupAndMember(src) {
 // 沒設名單 = 全部人都可以自動查核（原本的行為）。
 // 一旦在面板動過任何一個人，名單就建立了，之後新加入的人預設是關的，要在面板打開。
 function allowMap(groupId) {
-  return jsonProp('ALLOW_' + groupId, null);
+  const raw = prop('ALLOW_' + groupId, '');
+  if (!raw) return null; // 沒設名單 = 全部人都可以（原本的行為）
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    // 名單壞掉（手動改屬性打錯字）不能默默變成「全部人都可以」：
+    // 那會讓被關掉的人恢復自動查核。壞掉就先全部關，並記在 log 裡。
+    console.log('自動查核名單損壞（ALLOW_' + groupId + '），先全部關閉：' + e);
+    return {};
+  }
 }
 
 function isAllowed(groupId, userId) {
@@ -1523,14 +1560,26 @@ function handlePostback(ev) {
     const groupId = p[2] || '';
     const uid = p[3] || '';
     if (!groupId || !uid) return;
-    setAllowed(groupId, uid, !isAllowed(groupId, uid));
+    try {
+      setAllowed(groupId, uid, !isAllowed(groupId, uid));
+    } catch (e) {
+      console.log('儲存自動查核名單失敗：' + e);
+      replyLine(token, '名單太大了，存不進去。', s);
+      return;
+    }
     replyFlex(token, memberFlex(groupId, settings()));
     return;
   }
   if (p[1] === 'all') {
     const groupId = p[2] || '';
     if (!groupId) return;
-    setAllAllowed(groupId, p[3] === 'on');
+    try {
+      setAllAllowed(groupId, p[3] === 'on');
+    } catch (e) {
+      console.log('儲存自動查核名單失敗：' + e);
+      replyLine(token, '名單太大了，存不進去。', s);
+      return;
+    }
     replyFlex(token, memberFlex(groupId, settings()));
     return;
   }

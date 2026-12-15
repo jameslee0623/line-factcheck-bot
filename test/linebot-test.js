@@ -3326,19 +3326,22 @@ t('243. panel number change saves REMEMBER_COUNT, out of range rejected', () => 
   eq(e.props.get('REMEMBER_COUNT'), '30', 'saved 30');
 });
 
-t('244. REMEMBER_COUNT=3 forgets the oldest message', () => {
+t('244. REMEMBER_COUNT=5 forgets the oldest message', () => {
   const e = fresh();
-  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
-  e.props.set('REMEMBER_COUNT', '3');
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('REMEMBER_COUNT', '5');
   e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'text', text: '聽說吃大蒜可以治百病' } }));
   e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm2', type: 'text', text: '聽說喝檸檬水可以排毒' } }));
   e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm3', type: 'text', text: '聽說洋蔥可以治感冒' } }));
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm4', type: 'text', text: '聽說薑可以治頭痛' } }));
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm5', type: 'text', text: '聽說醋可以治腳氣' } }));
   eq(e.replies.length, 0, 'short texts not auto-checked');
-  // 回覆本身也會被記住、佔一格：m4 進來後 m1 被推出去，m3 還在。
-  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm4', type: 'text', text: '查', quotedMessageId: 'm1' } }));
+  // 回覆本身也會被記住、佔一格：m6 進來後 m1 被推出去，m5 還在。
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm6', type: 'text', text: '查', quotedMessageId: 'm1' } }));
   assert(replyTexts(e)[0].indexOf('找不到被回覆的那則訊息') !== -1, 'oldest forgotten: ' + replyTexts(e)[0]);
   eq(geminiCalls(e).length, 0, 'no Gemini call for forgotten message');
-  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm5', type: 'text', text: '查', quotedMessageId: 'm3' } }));
+  e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm7', type: 'text', text: '查', quotedMessageId: 'm5' } }));
   eq(geminiCalls(e).length, 1, 'newest still remembered');
 });
 
@@ -3443,6 +3446,7 @@ t('252. ?setup with all keys set shows ok everywhere and leaks no key values', (
   e.props.set('EXA_API_KEY', 'SECRET_EXA_XYZ');
   e.props.set('WEBHOOK_TOKEN', 'SECRET_HOOK_XYZ');
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/abc');
+  e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=' + 'SECRET_HOOK_XYZ', active: true };
   e.triggers.push({ getHandlerFunction: () => 'watchdogCheck' });
   e.triggers.push({ getHandlerFunction: () => 'monthlyModelCheck' });
   e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
@@ -3805,6 +3809,45 @@ t('284. quoted image respects the IMAGE switch; quoted question is preserved', (
   e2.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '查 這張圖說的藥真的有效嗎', quotedMessageId: 'm1' } }));
   const q = geminiQuestion(e2, before);
   assert(q.indexOf('這張圖說的藥真的有效嗎') !== -1, 'user question reaches Gemini: ' + q.slice(0, 200));
+});
+
+t('285. ?setup flags a wrong webhook token instead of showing all green', () => {
+  const e = fresh();
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('WEBHOOK_TOKEN', 'right-token');
+  e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=wrong-token', active: true };
+  const html = e.sb.doGet({ parameter: { setup: '' } }).getContent();
+  assert(html.indexOf('密鑰不對') !== -1, 'wrong token flagged');
+  assert(html.indexOf('wrong-token') === -1, 'endpoint token never displayed');
+  assert(html.indexOf('right-token') === -1, 'property token never displayed');
+  const e2 = fresh();
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.props.set('WEBHOOK_TOKEN', 'right-token');
+  e2.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=right-token', active: true };
+  const html2 = e2.sb.doGet({ parameter: { setup: '' } }).getContent();
+  assert(html2.indexOf('密鑰正確') !== -1, 'right token confirmed');
+});
+
+t('286. settings clamps hand-edited values; toggles accept true', () => {
+  const e = fresh();
+  e.props.set('MAX_OUTPUT_TOKENS', '0');
+  e.props.set('MAX_REPLY_CHARS', '-5');
+  e.props.set('AUTO_MIN_CHARS', '-100');
+  e.props.set('MAX_SOURCES', '99');
+  e.props.set('DARK_BG', 'true');
+  const s = e.sb.settings();
+  eq(s.maxOutputTokens, 100, 'tokens clamped to panel min');
+  eq(s.maxReplyChars, 100, 'reply chars clamped');
+  eq(s.autoMinChars, 0, 'auto min clamped at 0, not negative');
+  eq(s.maxSources, 10, 'sources clamped to 10');
+  eq(s.dark, true, 'DARK_BG=true means on');
+});
+
+t('287. corrupt allow-list fails closed, not open', () => {
+  const e = fresh();
+  e.props.set('ALLOW_C1', '{broken json');
+  eq(e.sb.isAllowed('C1', 'U1'), false, 'corrupt list denies');
+  eq(e.sb.isAllowed('C2', 'U1'), true, 'no list still allows everyone');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
