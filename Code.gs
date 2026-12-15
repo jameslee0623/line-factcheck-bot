@@ -103,7 +103,6 @@ const GEMINI_FREE_LIMITS = {
 };
 const TRIGGERS_DEFAULT = ['?查', '?fact', '?check', '?factcheck', '查', '查一下', '幫我查'];
 const PANEL_TRIGGERS = ['設定', 'setting', 'settings']; // 整則訊息只有這幾個字才開面板
-const VIDEO_URL_RE = /youtube\.com|youtu\.be|vimeo\.com|tiktok\.com|facebook\.com\/watch|instagram\.com\/reel/i;
 // 影片大小上限：Gemini 內嵌上傳最多 20MB。LINE 聊天影片大約是 720p、每分鐘 19MB，所以 20MB 大約是 1 分鐘的影片。
 const VIDEO_MAX_BYTES = 20 * 1024 * 1024;
 
@@ -479,12 +478,25 @@ function fetchLinkText(url) {
   try {
     const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
     if (res.getResponseCode() !== 200) return '';
-    let html = res.getContentText();
+    // 只讀文字型內容：PDF、圖片、壓縮檔的位元組解出來是亂碼，
+    // 拿去給模型當文章內文只會得到猜的答案。標頭缺了就照舊試著讀。
+    let ctype = '';
+    try {
+      const h = res.getHeaders() || {};
+      ctype = String(h['Content-Type'] || h['content-type'] || '').toLowerCase();
+    } catch (e) { ctype = ''; }
+    if (ctype && ctype.indexOf('text/') !== 0 && ctype.indexOf('application/xhtml') !== 0) {
+      console.log('連結不是文字內容（' + ctype + '），不讀內文：' + url);
+      return '';
+    }
+    // 內容大小設上限：超大頁面整份送去濃縮會吃光備用模型額度還可能逾時。
+    // 10 萬字大約是 50 頁文章，摘要看得到全文重點；再長的尾巴捨棄。
+    let html = res.getContentText().slice(0, 500000);
     html = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ');
     let text = html.replace(/<[^>]+>/g, ' ')
       .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'");
-    return text.replace(/\s+/g, ' ').trim();
+    return text.replace(/\s+/g, ' ').trim().slice(0, 100000);
   } catch (e) {
     return '';
   }
@@ -606,7 +618,11 @@ function linkEnrichment(url, s, messageText) {
   if (isVideoUrl(url)) return { extra: '\n\n（這個平台的影片內容讀取不到，只能查核上面打的文字，不要猜影片說了什麼。）', searchText: '' };
   if (!s.fetchLinkText) return { extra: '', searchText: '' };
   const page = fetchLinkText(url);
-  if (!page) return { extra: '', searchText: '' };
+  if (!page) {
+    // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
+    // 不要讓模型只看網址就猜文章寫了什麼。
+    return { extra: '\n\n（連結內文讀取失敗：拿不到文章內容，請不要猜文章寫了什麼，只能根據搜尋結果和上面打的文字判斷。）', searchText: '' };
+  }
   // 內文就是搜尋問題（不管訊息裡有沒有加自己的話——YouTube 也是這樣）；
   // extra 只放前 4000 字給 Flash 看，searchText 放全文，摘要再去搜。
   return { extra: '\n\n連結內文：\n' + page.slice(0, 4000), searchText: page };
@@ -625,8 +641,13 @@ function hostMatches(host, domain) {
   return host === domain || host.slice(-domain.length - 1) === '.' + domain;
 }
 function hostOf(url) {
-  const m = String(url || '').toLowerCase().match(/^https?:\/\/([^/:]+)/);
+  const m = String(url || '').toLowerCase().match(/^https?:\/\/([^/?#]+)/);
   let host = m ? m[1] : '';
+  // userinfo（good.example@evil.com）不是主機名，@ 後面才是；
+  // 結尾的點（evil.cn.）是同一個網域，要拿掉才比對得到 .cn 和名單。
+  const at = host.lastIndexOf('@');
+  if (at !== -1) host = host.slice(at + 1);
+  host = host.split(':')[0].replace(/\.$/, '');
   if (host.slice(0, 4) === 'www.') host = host.slice(4);
   return host;
 }
@@ -635,10 +656,12 @@ function sourceTier(url) {
   if (!host) return 3;
   if (TIER1_DOMAINS.some(function (d) { return hostMatches(host, d); })) return 1;
   if (TIER2_DOMAINS.some(function (d) { return hostMatches(host, d); })) return 2;
-  // 官方和學術網域後綴：.gov、.gov.tw、.edu、.edu.tw、.ac.uk 等
+  // 官方和學術網域後綴：.gov、.gov.tw、.edu、.edu.tw、.ac.uk 等。
+  // .ac. 要在結尾（.ac.加兩碼國別）才算學術網域，
+  // 不然 fake.ac.evil.com 這種假網域也會被標成官方來源。
   if (host.slice(-4) === '.gov' || host.slice(-7) === '.gov.tw' ||
       host.slice(-4) === '.edu' || host.slice(-7) === '.edu.tw' ||
-      host.indexOf('.ac.') !== -1) return 1;
+      /\.ac\.[a-z]{2}$/.test(host)) return 1;
   return 3;
 }
 function tierLabel(tier) {
@@ -902,28 +925,58 @@ function firstUrl(text) {
   const m = (text || '').match(/https?:\/\/[^\s]+/i);
   if (!m) return '';
   let url = m[0];
+  // 中文括號和引號不會出現在真正的網址裡：連結後面直接接著「」很扯」這種字時，
+  // 在第一個括號/引號處切斷，不然整串中文會被當成網址的一部分。
+  const cut = url.search(/[」】》〉"'’”]/);
+  if (cut !== -1) url = url.slice(0, cut);
   let prev = '';
   while (url !== prev) {
     prev = url;
-    url = url.replace(/[。！？；：、，}]+$/, '').replace(/[.,;:!?}\]>]+$/, '');
+    url = url.replace(/[。！？；：、，」】》〉}]+$/, '').replace(/[.,;:!?}\]>]+$/, '').replace(/["'’”]+$/, '');
     if (url.endsWith(')') && (url.match(/\)/g) || []).length > (url.match(/\(/g) || []).length) url = url.slice(0, -1);
     if (url.endsWith('）') && (url.match(/）/g) || []).length > (url.match(/（/g) || []).length) url = url.slice(0, -1);
   }
   return url;
 }
 
+// 網址分類一律看主機名，不看整個網址裡有沒有那串字：
+// evil.example/youtube.com/watch 不是 YouTube，example.com/news/youtube.com-hoax
+// 也不是影片連結。用子字串比對會被假網域騙，也會把一般文章誤判成影片跳過查核。
+function urlPath(url) {
+  const m = String(url || '').match(/^https?:\/\/[^/?#]+([^?#]*)/i);
+  return m ? m[1] : '';
+}
+
 function isVideoUrl(url) {
-  return VIDEO_URL_RE.test(url || '');
+  const host = hostOf(url);
+  if (!host) return false;
+  if (hostMatches(host, 'youtu.be') || hostMatches(host, 'vimeo.com') || hostMatches(host, 'tiktok.com')) return true;
+  const path = urlPath(url);
+  if (hostMatches(host, 'youtube.com')) return /^\/(watch|shorts|embed|live|v)(\/|$|\?)/.test(path);
+  if (hostMatches(host, 'facebook.com')) return path.indexOf('/watch') === 0;
+  if (hostMatches(host, 'instagram.com')) return path.indexOf('/reel') === 0;
+  return false;
 }
 
 function isYouTubeUrl(url) {
-  return /youtube\.com\/(watch|shorts|embed|live|v)|youtu\.be\//i.test(url || '');
+  const host = hostOf(url);
+  if (hostMatches(host, 'youtu.be')) return urlPath(url).length > 1;
+  if (!hostMatches(host, 'youtube.com')) return false;
+  // /v 後面要有斜線：youtube.com/verify、/videos 是一般頁面，不是影片。
+  return /^\/(watch|shorts|embed|live|v)(\/|$|\?)/.test(urlPath(url));
 }
 
 // YouTube 影片 ID 固定 11 個字：watch?v=、youtu.be/、shorts/、embed/、live/、v/ 都能抓。
+// 先確認主機真的是 YouTube，假網域裡嵌的 ID 不算。
 function youtubeVideoId(url) {
+  const host = hostOf(url);
   const u = url || '';
-  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})/) || u.match(/youtu\.be\/([A-Za-z0-9_-]{11})/) || u.match(/youtube\.com\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})/);
+  if (hostMatches(host, 'youtu.be')) {
+    const m = urlPath(u).match(/^\/([A-Za-z0-9_-]{11})/);
+    return m ? m[1] : '';
+  }
+  if (!hostMatches(host, 'youtube.com')) return '';
+  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})/) || urlPath(u).match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})/);
   return m ? m[1] : '';
 }
 

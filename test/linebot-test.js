@@ -67,12 +67,12 @@ function fresh() {
       { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
     ],
   };
-  function resp(code, body, bytes) {
+  function resp(code, body, bytes, contentType) {
     return {
       getResponseCode: () => code,
       getContentText: () => (typeof body === 'string' ? body : JSON.stringify(body)),
       getContent: () => (bytes || Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))),
-      getHeaders: () => ({ 'Content-Type': 'video/mp4' }),
+      getHeaders: () => ({ 'Content-Type': contentType || 'video/mp4' }),
     };
   }
   function geminiOk(text, sources) {
@@ -185,7 +185,7 @@ function fresh() {
           return resp(200, { title: state.oembedTitle || 'oEmbed 標題' });
         }
         // anything else: link fetch
-        return resp(state.linkCode, state.linkHtml);
+        return resp(state.linkCode, state.linkHtml, null, state.linkContentType || 'text/html; charset=utf-8');
       },
     },
     ScriptApp: {
@@ -3598,6 +3598,65 @@ t('268. cgtn.com blocked like other state media', () => {
   const e = fresh();
   assert(e.sb.isBlockedSource('https://www.cgtn.com/news/1'), 'cgtn blocked');
   assert(e.sb.isBlockedSource('https://news.cgtn.com/a'), 'cgtn subdomain blocked');
+});
+
+t('269. binary link content rejected, failure warning reaches Gemini', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.state.linkContentType = 'application/pdf';
+  e.state.linkHtml = '%PDF-1.7 binary gibberish';
+  e.sb.handleEvent(msgEv({ text: '查 這個檔案說的是真的嗎 https://example.com/report.pdf' }));
+  const q = geminiQuestion(e, 0);
+  assert(q.indexOf('連結內文讀取失敗') !== -1, 'warning in prompt: ' + q.slice(0, 200));
+  assert(q.indexOf('binary gibberish') === -1, 'binary not fed as article text');
+});
+
+t('270. article fetch failure warns instead of letting Gemini guess from URL', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.state.linkCode = 404;
+  e.sb.handleEvent(msgEv({ text: 'https://example.com/garlic-cures-everything' }));
+  const q = geminiQuestion(e, 0);
+  assert(q.indexOf('連結內文讀取失敗') !== -1, 'warning in prompt');
+  assert(q.indexOf('不要猜文章寫了什麼') !== -1, 'do-not-guess instruction');
+});
+
+t('271. firstUrl strips Chinese closing brackets and quotes', () => {
+  const e = fresh();
+  eq(e.sb.firstUrl('看這個「https://example.com/a」很扯'), 'https://example.com/a', 'corner bracket');
+  eq(e.sb.firstUrl('【https://example.com/b】'), 'https://example.com/b', 'lenticular bracket');
+  eq(e.sb.firstUrl('"https://example.com/c"'), 'https://example.com/c', 'double quote');
+  eq(e.sb.firstUrl('https://zh.wikipedia.org/wiki/A_(b)'), 'https://zh.wikipedia.org/wiki/A_(b)', 'wikipedia paren kept');
+});
+
+t('272. URL classification anchored to host, fake hosts rejected', () => {
+  const e = fresh();
+  assert(!e.sb.isYouTubeUrl('https://evil.example/youtube.com/watch?v=abcdefghijk'), 'fake host not youtube');
+  assert(!e.sb.isVideoUrl('https://example.com/news/youtube.com-hoax'), 'article about youtube not video');
+  assert(!e.sb.isYouTubeUrl('https://www.youtube.com/verify'), '/verify not a video');
+  assert(!e.sb.isYouTubeUrl('https://www.youtube.com/videos'), '/videos not a video');
+  assert(e.sb.isYouTubeUrl('https://www.youtube.com/watch?v=abcdefghijk'), 'real watch');
+  assert(e.sb.isYouTubeUrl('https://youtu.be/abcdefghijk'), 'youtu.be');
+  assert(e.sb.isVideoUrl('https://www.tiktok.com/@x/video/123'), 'tiktok');
+  assert(!e.sb.isVideoUrl('https://example.com/tiktok.com-dance'), 'fake tiktok path');
+  eq(e.sb.youtubeVideoId('https://evil.example/watch?v=abcdefghijk'), '', 'fake host id rejected');
+  eq(e.sb.youtubeVideoId('https://www.youtube.com/shorts/abcdefghijk'), 'abcdefghijk', 'shorts id');
+});
+
+t('273. hostOf strips userinfo and trailing dot; filters cannot be bypassed', () => {
+  const e = fresh();
+  eq(e.sb.hostOf('https://good.example@evil.com/a'), 'evil.com', 'userinfo stripped');
+  eq(e.sb.hostOf('https://evil.cn./a'), 'evil.cn', 'trailing dot stripped');
+  assert(e.sb.isBlockedSource('https://evil.cn./a'), '.cn. still blocked');
+  setProps(e, { DENY_COUNT: '1', DENY_0: 'infowars.com' });
+  assert(e.sb.isDenylisted('https://infowars.com./a'), 'denylist trailing dot');
+  assert(e.sb.isDenylisted('https://good.example@infowars.com/a'), 'denylist userinfo');
+});
+
+t('274. .ac. only counts as academic at the end of the host', () => {
+  const e = fresh();
+  eq(e.sb.sourceTier('https://www.ox.ac.uk/news'), 1, 'real ac.uk tier 1');
+  eq(e.sb.sourceTier('https://fake.ac.evil.com/a'), 3, 'spoofed ac not tier 1');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
