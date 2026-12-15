@@ -89,7 +89,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.12';
+const SCRIPT_VERSION = '1.3.13';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -171,6 +171,29 @@ function jsonProp(name, dflt) {
   } catch (e) {
     return dflt;
   }
+}
+
+// 並行執行保護：去重標記、最近訊息、認領擁有者、名單更新都是
+// 「讀出來、改、寫回去」，兩個執行同時跑會互相蓋掉。拿不到鎖就照跑
+// （寧可偶爾重複，不要卡死訊息處理），鎖只等 5 秒。
+function withLock(fn) {
+  let lock = null;
+  try {
+    lock = LockService.getScriptLock();
+    if (!lock.tryLock(5000)) lock = null;
+  } catch (e) { lock = null; }
+  try { return fn(); } finally { if (lock) { try { lock.releaseLock(); } catch (e) {} } }
+}
+
+// 切字串不要切一半 emoji（surrogate pair）：切出孤立的半個字元
+// 送進 Gemini/Exa 的 JSON 可能被拒絕。
+function safeSlice(text, max) {
+  const t = text || '';
+  if (t.length <= max) return t;
+  let cut = t.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xD800 && last <= 0xDBFF) cut = cut.slice(0, -1);
+  return cut;
 }
 
 function textOut(s) {
@@ -330,6 +353,10 @@ function setupPage() {
     row('Exa 搜尋', 'warn', '已關閉（沒開也沒關係，仍可回答）');
   } else if (!prop('EXA_API_KEY', '')) {
     row('Exa 搜尋', 'warn', '未設定（沒有即時搜尋，仍可回答）');
+  } else if (CacheService.getScriptCache().get('setup_exa_ok')) {
+    // 10 分鐘內測過就不要再花一次搜尋額度：這頁沒上鎖，
+    // 有人一直重新整理會把 Exa 免費額度燒光。
+    row('Exa 搜尋', 'ok', '有效（10 分鐘內測過）');
   } else {
     try {
       const exa = UrlFetchApp.fetch('https://api.exa.ai/search', {
@@ -339,6 +366,7 @@ function setupPage() {
         muteHttpExceptions: true
       });
       if (exa.getResponseCode() === 200) {
+        try { CacheService.getScriptCache().put('setup_exa_ok', '1', 600); } catch (e) {}
         row('Exa 搜尋', 'ok', '有效');
       } else {
         row('Exa 搜尋', 'bad', '無效，Exa 回 ' + exa.getResponseCode());
@@ -446,12 +474,15 @@ function isOwner(userId, s) {
 
 // 第一次在 1:1 傳送「設定」的人自動成為擁有者（只限 1:1，不限群組）。
 function claimOwner(userId) {
-  if (!prop('OWNER_USER_ID', '') && userId) {
-    setProp('OWNER_USER_ID', userId);
-    console.log('擁有者設定為: ' + userId);
-    return true;
-  }
-  return prop('OWNER_USER_ID', '') === userId;
+  // 兩個人同時第一次傳「設定」不能都認領成功：檢查+寫入要在鎖裡一次做完。
+  return withLock(function () {
+    if (!prop('OWNER_USER_ID', '').trim() && userId) {
+      setProp('OWNER_USER_ID', userId);
+      console.log('擁有者設定為: ' + userId);
+      return true;
+    }
+    return prop('OWNER_USER_ID', '').trim() === userId;
+  });
 }
 
 // ---------- 設定面板狀態 ----------
@@ -498,9 +529,25 @@ function lineGet(path, token) {
 }
 
 function learnGroupAndMember(src) {
-  if (!src || src.type !== 'group' || !src.groupId) return;
+  // 群組和多人聊天室（room）都學：room 以前被當群組查核、卻永遠學不到
+  // 名字，面板也管不到。LINE 兩種都有 summary/member 接口。
+  const chatId = src && src.type === 'group' ? src.groupId : (src && src.type === 'room' ? src.roomId : '');
+  const kind = src && src.type === 'room' ? 'room' : 'group';
+  if (!chatId) return;
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) return;
+  // 學不到就先記著一小時不要重試：以前每一則訊息都重打 LINE 接口，
+  // 拖慢回覆。成功學到的不受影響。
+  const cache = CacheService.getScriptCache();
+  function learnFailed(key) { try { cache.put('learnfail:' + key, '1', 3600); } catch (e) {} }
+  function recentlyFailed(key) { try { return !!cache.get('learnfail:' + key); } catch (e) { return false; } }
+  // 屬性一格上限 9KB 是位元組不是字元：中文名單 8000 字早就超了。
+  function fitsProp(json) {
+    try { return Utilities.newBlob(json).getBytes().length < 8500; } catch (e) { return json.length < 3000; }
+  }
+  // 名字會改：學到的名字 30 天後重新抓一次，不要永遠顯示舊名字。
+  const learnedAt = jsonProp('LEARNED_AT', {});
+  const stale = function (key) { return !learnedAt[key] || Date.now() - learnedAt[key] > 30 * 86400000; };
   // 學習是附帶工作，絕對不能讓它弄壞訊息處理：名單 JSON 會隨成員變多而長大，
   // 超過 Script Properties 單一值 9KB 上限時 setProp 會丟例外。
   // 丟例外就記 log 跳過這次學習，訊息照常處理。
@@ -509,26 +556,36 @@ function learnGroupAndMember(src) {
     // 形狀不對（手動改壞成字串/陣列）時寫入會默默失效、每則訊息都重抓；
     // 當成空的重新學，寫回去就修好了。
     if (!names || typeof names !== 'object' || Array.isArray(names)) names = {};
-    if (!names[src.groupId]) {
-      const g = lineGet('group/' + encodeURIComponent(src.groupId) + '/summary', token);
+    if ((!names[chatId] || stale('g:' + chatId)) && !recentlyFailed('g:' + chatId)) {
+      const g = lineGet(kind + '/' + encodeURIComponent(chatId) + '/summary', token);
       if (g && g.groupName) {
-        names[src.groupId] = g.groupName;
+        names[chatId] = g.groupName;
         const json = JSON.stringify(names);
-        if (json.length < 8000) setProp('GROUP_NAMES', json);
-        else console.log('群組名單太大了，不再學習新群組（' + json.length + ' 字）');
+        if (fitsProp(json)) {
+          setProp('GROUP_NAMES', json);
+          learnedAt['g:' + chatId] = Date.now();
+          setProp('LEARNED_AT', JSON.stringify(learnedAt));
+        } else console.log('群組名單太大了，不再學習新群組（' + json.length + ' 字）');
+      } else if (!names[chatId]) {
+        learnFailed('g:' + chatId);
       }
     }
     if (src.userId) {
-      const key = 'GROUP_MEMBERS_' + src.groupId;
+      const key = 'GROUP_MEMBERS_' + chatId;
       let members = jsonProp(key, {});
       if (!members || typeof members !== 'object' || Array.isArray(members)) members = {};
-      if (!members[src.userId]) {
-        const m = lineGet('group/' + encodeURIComponent(src.groupId) + '/member/' + encodeURIComponent(src.userId), token);
+      if ((!members[src.userId] || stale('m:' + chatId + ':' + src.userId)) && !recentlyFailed('m:' + chatId + ':' + src.userId)) {
+        const m = lineGet(kind + '/' + encodeURIComponent(chatId) + '/member/' + encodeURIComponent(src.userId), token);
         if (m && m.displayName) {
           members[src.userId] = m.displayName;
           const json = JSON.stringify(members);
-          if (json.length < 8000) setProp(key, json);
-          else console.log('成員名單太大了，不再學習新成員（' + json.length + ' 字）');
+          if (fitsProp(json)) {
+            setProp(key, json);
+            learnedAt['m:' + chatId + ':' + src.userId] = Date.now();
+            setProp('LEARNED_AT', JSON.stringify(learnedAt));
+          } else console.log('成員名單太大了，不再學習新成員（' + json.length + ' 字）');
+        } else if (!members[src.userId]) {
+          learnFailed('m:' + chatId + ':' + src.userId);
         }
       }
     }
@@ -541,8 +598,16 @@ function learnGroupAndMember(src) {
 // 沒設名單 = 全部人都可以自動查核（原本的行為）。
 // 一旦在面板動過任何一個人，名單就建立了，之後新加入的人預設是關的，要在面板打開。
 const _allowWarned = {};
+const _allowMemo = {};
 function allowMap(groupId) {
   const raw = prop('ALLOW_' + groupId, '');
+  // 面板成員卡每一列都問一次，同一份 JSON 不要重複解析幾十次。
+  if (_allowMemo[groupId] && _allowMemo[groupId].raw === raw) return _allowMemo[groupId].map;
+  const map = allowMapInner(groupId, raw);
+  _allowMemo[groupId] = { raw: raw, map: map };
+  return map;
+}
+function allowMapInner(groupId, raw) {
   if (!raw) return null; // 沒設名單 = 全部人都可以（原本的行為）
   let parsed = null;
   try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
@@ -586,10 +651,14 @@ function setAllowed(groupId, userId, on) {
 }
 
 function setAllAllowed(groupId, on) {
-  const map = {};
-  const members = jsonProp('GROUP_MEMBERS_' + groupId, {});
-  Object.keys(members).forEach(function (id) { if (on) map[id] = true; });
-  setProp('ALLOW_' + groupId, JSON.stringify(map));
+  if (on) {
+    // 全部開啟 = 刪掉名單：沒名單就是全部人都可以，包含之後新加入的。
+    // 以前只把已知成員寫進名單，新成員默默是關的，跟「全部」不符。
+    try { PropertiesService.getScriptProperties().deleteProperty('ALLOW_' + groupId); }
+    catch (e) { setProp('ALLOW_' + groupId, ''); }
+    return;
+  }
+  setProp('ALLOW_' + groupId, '{}');
 }
 
 // ---------- 連結 ----------
@@ -603,10 +672,19 @@ function fetchLinkText(url) {
     // 只讀文字型內容：PDF、圖片、壓縮檔的位元組解出來是亂碼，
     // 拿去給模型當文章內文只會得到猜的答案。標頭缺了就照舊試著讀。
     let ctype = '';
+    let clen = 0;
     try {
       const h = res.getHeaders() || {};
-      Object.keys(h).forEach(function (k) { if (k.toLowerCase() === 'content-type') ctype = String(h[k]).toLowerCase(); });
+      Object.keys(h).forEach(function (k) {
+        if (k.toLowerCase() === 'content-type') ctype = String(h[k]).toLowerCase();
+        if (k.toLowerCase() === 'content-length') clen = parseInt(h[k], 10) || 0;
+      });
     } catch (e) { ctype = ''; }
+    // 太大的頁面先看標頭就跳過，不要整份下載進記憶體才切。
+    if (clen > 3000000) {
+      console.log('連結內容太大（' + clen + ' bytes），不讀內文：' + url);
+      return '';
+    }
     const readable = ctype.indexOf('text/') === 0 || ctype.indexOf('application/xhtml') === 0 ||
       ctype.indexOf('application/json') === 0 || ctype.indexOf('application/xml') === 0 ||
       ctype.indexOf('application/rss') === 0 || ctype.indexOf('application/atom') === 0;
@@ -631,10 +709,20 @@ function fetchLinkText(url) {
       try { html = res.getContentText('Big5').slice(0, 500000); } catch (e) { /* 解不了就用原本的 */ }
     }
     html = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ');
-    let text = html.replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'");
-    return text.replace(/\s+/g, ' ').trim().slice(0, 100000);
+    let text = html.replace(/<[^>]+>/g, ' ');
+    // HTML entity 一次解完（單次掃描）：分開 replace 會把 &amp;lt; 解兩次
+    // 變成 <，數字 entity（&#39;、&#x27;、中文 &#20013;）以前也沒解。
+    const named = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", copy: '©', reg: '®', hellip: '…', mdash: '—', ndash: '–', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”' };
+    text = text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, function (m, body) {
+      if (body.charAt(0) === '#') {
+        const code = body.charAt(1) === 'x' || body.charAt(1) === 'X'
+          ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+        return (code > 0 && code < 0x110000) ? String.fromCodePoint(code) : m;
+      }
+      const v = named[body.toLowerCase()];
+      return v !== undefined ? v : m;
+    });
+    return safeSlice(text.replace(/\s+/g, ' ').trim(), 100000);
   } catch (e) {
     return '';
   }
@@ -679,6 +767,13 @@ function fetchYouTubeTranscript(url) {
   const details = player.videoDetails || {};
   const title = details.title || oembedTitle;
   const desc = details.shortDescription || '';
+  // 影片下架/私人/地區限制：playabilityStatus 不是 OK。這不是「沒有字幕」，
+  // 要當讀不到講，不要讓模型以為影片存在只是沒字幕。
+  const playStatus = (player.playabilityStatus || {}).status || '';
+  if (playStatus && playStatus !== 'OK') {
+    console.log('YouTube 影片無法播放：' + playStatus);
+    return { transcript: '', title: title, description: desc, transcriptUnknown: true, unavailable: true };
+  }
   const tracks = ((player.captions || {}).playerCaptionsTracklistRenderer || {}).captionTracks || [];
   const track = pickCaptionTrack(tracks);
   if (!track) return { transcript: '', title: title, description: desc };
@@ -697,7 +792,9 @@ function fetchYouTubeTranscript(url) {
     });
     // 字幕跟文章內文一樣設上限：幾小時的影片字幕幾十萬字，整份送去濃縮
     // 會爆備用模型 context，失敗後只剩開頭 500 字、尾巴全丟。
-    const text = parts.join('').replace(/\s+/g, ' ').trim().slice(0, 100000);
+    const text = safeSlice(parts.join('').replace(/\s+/g, ' ').trim(), 100000);
+    // 字幕軌有、檔案也下載了，內容卻是空的：是讀不到，不是沒有字幕。
+    if (!text) return { transcript: '', title: title, description: desc, transcriptUnknown: true };
     return { transcript: text, title: title, description: desc };
   } catch (err) {
     console.log('YouTube 字幕下載失敗: ' + err);
@@ -712,11 +809,18 @@ function pickCaptionTrack(tracks) {
   // 本來有標題+簡介的退路可用。
   tracks = tracks.filter(function (t) { return t && t.baseUrl; });
   if (!tracks.length) return null;
-  const zh = tracks.filter(function (t) { return /^(zh|cmn|yue)/i.test(t.languageCode || ''); });
-  if (zh.length) return zh[0];
-  const en = tracks.filter(function (t) { return (t.languageCode || '').toLowerCase().indexOf('en') === 0; });
-  if (en.length) return en[0];
-  return tracks[0];
+  // 偏好順序：人工字幕（kind 不是 asr）比自動字幕準；繁體（zh-Hant/TW/HK）
+  // 比簡體適合長輩。中文 > 英文 > 其他，同級人工優先。
+  function score(t) {
+    const lang = (t.languageCode || '').toLowerCase();
+    let sc = 0;
+    if (/^(zh|cmn|yue)/.test(lang)) sc += 100;
+    else if (lang.indexOf('en') === 0) sc += 50;
+    if (/hant|-tw|-hk|-mo/.test(lang)) sc += 20;
+    if (t.kind !== 'asr') sc += 10;
+    return sc;
+  }
+  return tracks.slice().sort(function (a, b) { return score(b) - score(a); })[0];
 }
 
 // oEmbed 拿標題：公開接口，不用 key。
@@ -751,13 +855,14 @@ function linkEnrichment(url, s, messageText) {
     if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript.slice(0, 4000), searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
     if (yt.transcriptUnknown) {
       // 字幕讀不到（InnerTube 或字幕下載失敗）：只能看標題，不要說「沒有字幕」。
-      let extra = '\n\nYouTube 影片標題：' + yt.title + '（字幕讀取失敗，只能看標題）';
+      let extra = '\n\nYouTube 影片標題：' + yt.title + (yt.unavailable ? '（影片無法播放或已下架，只能看標題）' : '（字幕讀取失敗，只能看標題）');
       if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
-      return { extra: extra, searchText: yt.title || '' };
+      // 搜尋帶簡介：只搜標題常常搜不到影片主張的重點。
+      return { extra: extra, searchText: ((yt.title || '') + ' ' + (yt.description || '')).trim() };
     }
     let extra = '\n\nYouTube 影片標題：' + yt.title + '（沒有字幕，只能看標題和簡介）';
     if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
-    return { extra: extra, searchText: yt.title || '' };
+    return { extra: extra, searchText: ((yt.title || '') + ' ' + (yt.description || '')).trim() };
   }
   // 非 YouTube 影片連結：內容下載不到，只查核使用者打的文字，不要讓模型猜影片內容。
   if (isVideoUrl(url)) return { extra: '\n\n（這個平台的影片內容讀取不到，只能查核上面打的文字，不要猜影片說了什麼。）', searchText: '' };
@@ -906,6 +1011,10 @@ function decodeDenylist(text) {
   return out;
 }
 function updateCredibilityLists() {
+  // 每月排程和手動執行同時跑會交錯寫格子：整段更新在鎖裡做。
+  return withLock(updateCredibilityListsInner);
+}
+function updateCredibilityListsInner() {
   const found = {};
   let cred1n = 0, ubn = 0, farmn = 0;
   // 三個來源都要下載成功才換名單。任何一個來源掛了就保留舊名單：
@@ -1010,17 +1119,28 @@ function updateCredibilityLists() {
   // 先把新格子原地覆寫，再改格子數，最後刪多出來的舊格子。
   // 中途被打斷或有人同時在讀，讀到的頂多是新舊混合的名單，
   // 不會讀到空的或被截斷的名單（先刪後寫會）。
-  chunks.forEach(function (c, i) { props.setProperty('DENY_' + i, c); });
-  props.setProperty('DENY_COUNT', String(chunks.length));
-  for (let i = chunks.length; i < oldCount; i++) props.deleteProperty('DENY_' + i);
-  props.setProperty('LISTS_UPDATED', new Date().toISOString().slice(0, 10));
+  try {
+    chunks.forEach(function (c, i) { props.setProperty('DENY_' + i, c); });
+    props.setProperty('DENY_COUNT', String(chunks.length));
+    for (let i = chunks.length; i < oldCount; i++) props.deleteProperty('DENY_' + i);
+    props.setProperty('LISTS_UPDATED', new Date().toISOString().slice(0, 10));
+  } catch (e) {
+    // 寫到一半失敗（屬性總量上限等）：名單可能是新舊混合，但不要讓
+    // 每月檢查整段死掉；不蓋日期，下次更新會再試。
+    console.log('可信度名單寫入失敗，名單可能新舊混合，下次更新再試：' + e);
+    _denyCache = null;
+    return false;
+  }
   _denyCache = null;
   console.log('可信度名單已更新：CRED-1 ' + cred1n + ' 個，uBlacklist ' + ubn + ' 個，內容農場 ' + farmn + ' 個，去重後 ' + domains.length + ' 個，' + chunks.length + ' 格');
   return true;
 }
 function getDenylist() {
   const props = PropertiesService.getScriptProperties();
-  const updated = props.getProperty('LISTS_UPDATED') || '';
+  // 快取鑰匙不只看日期：同一天第二次更新（手動重跑）日期不變，
+  // 格子數和第一格長度一起看，換了就重載。
+  const updated = (props.getProperty('LISTS_UPDATED') || '') + ':' +
+    (props.getProperty('DENY_COUNT') || '') + ':' + (props.getProperty('DENY_0') || '').length;
   // 每月更新後 LISTS_UPDATED 會變；同一執行裡名單換了就要重載，
   // 不然快取裡一直是舊名單（名單其實是空的也一樣：舊的空快取要重載）。
   if (_denyCache && _denyCacheUpdated === updated) return _denyCache;
@@ -1110,6 +1230,12 @@ function firstUrl(text) {
   // 在第一個括號/引號處切斷，不然整串中文會被當成網址的一部分。
   const cut = url.search(/[」】》〉』」【〔]/);
   if (cut !== -1) url = url.slice(0, cut);
+  // 連結後面直接黏著中文（https://example.com/a很好看）：中文不是網址的一部分，
+  // 在第一個中文字切斷。維基百科例外：中文條目網址本身就有中文。
+  if (hostOf(url).indexOf('wikipedia.org') === -1) {
+    const cjk = url.search(/[\u4e00-\u9fff]/);
+    if (cjk !== -1) url = url.slice(0, cjk);
+  }
   let prev = '';
   while (url !== prev) {
     prev = url;
@@ -1186,7 +1312,11 @@ function doPost(e) {
       }
     }
     const data = JSON.parse(body);
-    (data.events || []).forEach(handleEvent);
+    // 面板按鈕先處理：一批事件裡前面的慢查核（影片幾分鐘）會讓後面
+    // 按鈕的 replyToken 過期，點了沒反應。按鈕處理很快，先做。
+    const events = data.events || [];
+    events.filter(function (ev) { return ev.type === 'postback'; }).forEach(handleEvent);
+    events.filter(function (ev) { return ev.type !== 'postback'; }).forEach(handleEvent);
   } catch (err) {
     console.log('doPost 錯誤: ' + err);
   }
@@ -1209,6 +1339,10 @@ function recentKey(chatId) {
 function rememberMessage(chatId, msg, senderName, s) {
   if (!msg || !msg.id) return;
   if (msg.type !== 'text' && msg.type !== 'image' && msg.type !== 'video') return;
+  // 讀-改-寫在鎖裡：群組同時兩則訊息不能互相蓋掉記住的內容。
+  withLock(function () { rememberMessageInner(chatId, msg, senderName, s); });
+}
+function rememberMessageInner(chatId, msg, senderName, s) {
   try {
     const cache = CacheService.getScriptCache();
     const key = recentKey(chatId);
@@ -1282,13 +1416,19 @@ function handleEventInner(ev) {
   // 超過 6 分鐘表示上一次執行被砍了（Apps Script 上限 6 分鐘），重跑一次。
   const cache = CacheService.getScriptCache();
   const evtKey = 'evt:' + token;
-  const evtMark = cache.get(evtKey) || '';
-  if (evtMark === 'done') return;
-  if (evtMark.indexOf('processing:') === 0) {
-    const started = parseInt(evtMark.slice('processing:'.length), 10) || 0;
-    if (Date.now() - started < 360000) return;
-  }
-  cache.put(evtKey, 'processing:' + Date.now(), 600);
+  // 檢查+標記要在鎖裡：LINE 重送跟原執行同時跑時，兩個都看到沒標記
+  // 就會查核兩次、回兩次。
+  const duplicate = withLock(function () {
+    const evtMark = cache.get(evtKey) || '';
+    if (evtMark === 'done') return true;
+    if (evtMark.indexOf('processing:') === 0) {
+      const started = parseInt(evtMark.slice('processing:'.length), 10) || 0;
+      if (Date.now() - started < 360000) return true;
+    }
+    cache.put(evtKey, 'processing:' + Date.now(), 600);
+    return false;
+  });
+  if (duplicate) return;
 
   // 按鈕（postback）事件：設定面板的操作
   if (ev.type === 'postback') {
@@ -1410,7 +1550,9 @@ function handleEventInner(ev) {
 
     const question = stripTrigger(stripSelfMention(msg, text).trim(), s.triggers);
     if (!question || /^(help|說明|用法|hi|hello|你好)$/i.test(question)) {
-      replyLine(token, USAGE, s);
+      // 群組裡不在自動查核名單的人打一個「查」就能刷用法說明：
+      // 用法回覆只給 1:1 和名單內的人，查核本身的手動觸發不受影響。
+      if (!isGroup || isAllowed(groupId, src.userId)) replyLine(token, USAGE, s);
       return;
     }
 
@@ -1546,8 +1688,9 @@ function stripTrigger(text, triggers) {
 // ---------- 設定面板：文字操作 ----------
 // 擁有者在 1:1 傳的文字。回傳 true 表示這則訊息被面板吃掉了，不再查核。
 function handlePanelText(token, text, userId, s) {
-  // 取消：離開進行中的設定，回到面板
-  if (text === '取消') {
+  // 取消：離開進行中的設定，回到面板。沒有進行中的設定時不攔，
+  // 讓它照正常訊息處理（擁有者也可能想查核「取消」相關的說法）。
+  if (text === '取消' && panelState(userId).step) {
     clearPanelState(userId);
     replyFlex(token, panelFlex(settings()));
     return true;
@@ -1584,7 +1727,8 @@ function handlePanelText(token, text, userId, s) {
   // 正在等設定值時傳來查核問題（觸發詞 + 空格 + 內容，例如「查 台積電...」）：
   // 那是想查核，不是想改設定。取消等待，讓訊息照正常流程查核，不要吃掉它。
   // 觸發詞後面沒空格的不算（提示詞可以是「查核時要先...」開頭，照樣存得進去）。
-  if (startsWithTriggerQuery(text, s.triggers)) {
+  // 等觸發詞表時，帶逗號的是清單不是問題（清單可以是「查, ?fact」開頭）。
+  if (startsWithTriggerQuery(text, s.triggers) && !(st.step === 'await_triggers' && text.indexOf(',') !== -1)) {
     clearPanelState(userId);
     return false;
   }
@@ -1796,11 +1940,17 @@ function flexSep() {
 function copyFlex(title, instruction, currentText, copyLabel, dark) {
   const instructionText = { type: 'text', text: instruction, size: 'sm', wrap: true };
   if (dark) instructionText.color = '#f0f0f0';
-  return flexBubble(title, '點下面複製目前的值', [
+  // 太長的提示詞塞進卡片（印一次 + 複製文字一次）會讓整張卡被 LINE 拒絕，
+  // 長提示詞反而打不開自己的編輯卡。太長就只顯示開頭、不用複製按鈕。
+  const tooLong = currentText.length > 1000;
+  const contents = [
     instructionText,
-    { type: 'text', text: currentText, size: 'sm', color: dark ? '#bbbbbb' : '#888888', wrap: true },
-    { type: 'button', style: 'primary', height: 'sm', action: { type: 'clipboard', label: copyLabel, clipboardText: currentText } }
-  ], null, dark);
+    { type: 'text', text: tooLong ? currentText.slice(0, 500) + '…（太長，只顯示開頭；請直接傳送新的提示詞給我，或到指令碼屬性改）' : currentText, size: 'sm', color: dark ? '#bbbbbb' : '#888888', wrap: true }
+  ];
+  if (!tooLong) {
+    contents.push({ type: 'button', style: 'primary', height: 'sm', action: { type: 'clipboard', label: copyLabel, clipboardText: currentText } });
+  }
+  return flexBubble(title, '點下面複製目前的值', contents, null, dark);
 }
 
 function flexBubble(headerText, headerSub, bodyContents, headerBtn, dark) {
@@ -1880,13 +2030,18 @@ function panelFlex(s) {
 function groupListFlex(s) {
   const names = jsonProp('GROUP_NAMES', {});
   const ids = Object.keys(names);
-  const rows = ids.map(function (gid) {
+  // Flex 卡片有大小上限：群組太多整張卡會被 LINE 拒絕，面板打不開。
+  const shown = ids.slice(0, 30);
+  const rows = shown.map(function (gid) {
     const members = jsonProp('GROUP_MEMBERS_' + gid, {});
     const n = Object.keys(members).length;
     return flexRow(names[gid] || gid, n + ' 位成員', flexBtn('選擇', 'panel:group:' + gid), s.dark);
   });
   if (!rows.length) {
     rows.push({ type: 'text', text: '還沒有群組記錄。群組裡有人說話後，群組才會出現在這裡。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
+  }
+  if (ids.length > shown.length) {
+    rows.push({ type: 'text', text: '只顯示前 ' + shown.length + ' 個群組（共 ' + ids.length + ' 個）。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
   }
   rows.push(flexBtn('回設定', 'panel:home'));
   return flexBubble('選擇群組', '先選群組，再選成員', rows, null, s.dark);
@@ -1897,11 +2052,15 @@ function memberFlex(groupId, s) {
   const title = (names[groupId] || '群組') + ' · 自動查核對象';
   const members = jsonProp('GROUP_MEMBERS_' + groupId, {});
   const ids = Object.keys(members);
-  const rows = ids.map(function (uid) {
+  const shown = ids.slice(0, 40);
+  const rows = shown.map(function (uid) {
     return flexRow(members[uid] || uid, isAllowed(groupId, uid) ? '開' : '關', flexBtn('切換', 'panel:user:' + groupId + ':' + uid), s.dark);
   });
   if (!rows.length) {
     rows.push({ type: 'text', text: '這個群組還沒有成員記錄。有人說話後，名字才會出現在這裡。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
+  }
+  if (ids.length > shown.length) {
+    rows.push({ type: 'text', text: '只顯示前 ' + shown.length + ' 位成員（共 ' + ids.length + ' 位）；全部開啟/關閉對所有人有效。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
   }
   rows.push(flexBtn('全部開啟', 'panel:all:' + groupId + ':on'));
   rows.push(flexBtn('全部關閉', 'panel:all:' + groupId + ':off'));
@@ -1926,9 +2085,10 @@ function listModels() {
     const all = [];
     let pageToken = '';
     for (let page = 0; page < 10; page++) {
-      const url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=' + encodeURIComponent(key) +
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000' +
         (pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : '');
-      const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      // 金鑰放標頭不要放網址：網址容易被記錄在各種 log 裡。
+      const res = UrlFetchApp.fetch(url, { headers: { 'x-goog-api-key': key }, muteHttpExceptions: true });
       if (res.getResponseCode() !== 200) {
         console.log('列出模型失敗 ' + res.getResponseCode());
         return null;
@@ -1975,9 +2135,10 @@ function rankFlashModels(models, lite) {
 // 用一個很小的請求確認這個模型真的能用（免費額度內）。
 function verifyModel(name, key) {
   try {
-    const res = UrlFetchApp.fetch(GEMINI_BASE + encodeURIComponent(name) + ':generateContent?key=' + encodeURIComponent(key), {
+    const res = UrlFetchApp.fetch(GEMINI_BASE + encodeURIComponent(name) + ':generateContent', {
       method: 'post',
       contentType: 'application/json',
+      headers: { 'x-goog-api-key': key },
       payload: JSON.stringify({
         contents: [{ parts: [{ text: 'ping' }] }],
         generationConfig: { maxOutputTokens: 5 }
@@ -2061,13 +2222,21 @@ function setupMonthlyCheck() {
 // 設定面板打開時檢查排程：不存在就建立，面板最下面會顯示有沒有排程。
 // 不在每一則訊息都檢查，那樣很浪費。
 function triggerExists() {
+  return clockTriggerExists('monthlyModelCheck');
+}
+// 排程存在還不夠：同名函數掛在別的觸發類型（例如試算表開啟）上
+// 永遠不會自己跑。要確認是時間觸發（CLOCK）。
+function clockTriggerExists(handler) {
   try {
     const triggers = ScriptApp.getProjectTriggers();
     for (let i = 0; i < triggers.length; i++) {
-      if (triggers[i].getHandlerFunction() === 'monthlyModelCheck') return true;
+      if (triggers[i].getHandlerFunction() !== handler) continue;
+      let type = '';
+      try { type = String(triggers[i].getEventType()); } catch (e) { type = ''; }
+      if (!type || type === 'CLOCK') return true;
     }
   } catch (err) {
-    console.log('檢查每月排程失敗: ' + err);
+    console.log('檢查排程失敗: ' + err);
   }
   return false;
 }
@@ -2147,6 +2316,12 @@ function showChecking(chatId, isGroup, s) {
 function lineQuota() {
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) return null;
+  // 面板每次點按鈕都重畫，額度數字 5 分鐘內不用重查（兩次 LINE 接口），
+  // 不然點按鈕的回覆會被接口延遲拖到 replyToken 過期。
+  try {
+    const cached = CacheService.getScriptCache().get('line_quota');
+    if (cached) return JSON.parse(cached);
+  } catch (e) {}
   try {
     const q = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota', {
       method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
@@ -2159,7 +2334,9 @@ function lineQuota() {
     if (c.getResponseCode() !== 200) return null;
     const used = JSON.parse(c.getContentText()).totalUsage;
     if (typeof used !== 'number') return null;
-    return { limit: quota.type === 'none' ? null : (typeof quota.value === 'number' ? quota.value : null), used: used };
+    const result = { limit: quota.type === 'none' ? null : (typeof quota.value === 'number' ? quota.value : null), used: used };
+    try { CacheService.getScriptCache().put('line_quota', JSON.stringify(result), 300); } catch (e) {}
+    return result;
   } catch (err) {
     console.log('查推播額度失敗: ' + err);
     return null;
@@ -2180,15 +2357,17 @@ function pingHealthchecks() {
 // 守望者警報一天最多推一則：持續故障時每 30 分鐘推一則，
 // 一天 48 則、四天就把每月 200 則免費推播額度燒光，之後的警報和答案推播全死。
 // 第一次警報照樣快（連續失敗 2 次就推），之後同一場故障每天提醒一次。
-function watchdogAlert(ownerId, message) {
+function watchdogAlert(ownerId, message, kind) {
   if (!ownerId) {
     console.log('守望者：沒有擁有者，無法推播通知');
     return;
   }
-  const last = Date.parse(prop('WATCHDOG_ALERTED_AT', '')) || 0;
+  // 每種警報分開計時：沒金鑰的警報不能擋掉模型連不上的警報（反之亦然）。
+  const key = 'WATCHDOG_ALERTED_AT' + (kind ? '_' + kind : '');
+  const last = Date.parse(prop(key, '')) || 0;
   if (Date.now() - last < 24 * 60 * 60 * 1000) return;
   if (pushLine(ownerId, message)) {
-    setProp('WATCHDOG_ALERTED_AT', new Date().toISOString());
+    setProp(key, new Date().toISOString());
   }
 }
 
@@ -2199,13 +2378,15 @@ function watchdogCheck() {
     // 沒設金鑰 = 機器人不能查核，不要 ping Healthchecks 假裝健康：
     // 不 ping，外部監控才會寄信警告；同時推播擁有者（一天最多一則）。
     console.log('守望者：沒設 GEMINI_API_KEY，無法檢查');
-    watchdogAlert(s.ownerId, '查核機器人沒有設定 GEMINI_API_KEY，無法查核，請檢查。');
+    watchdogAlert(s.ownerId, '查核機器人沒有設定 GEMINI_API_KEY，無法查核，請檢查。', 'NOKEY');
     return;
   }
   pingHealthchecks();
   if (verifyModel(s.fallback, key)) {
     setProp('WATCHDOG_FAILS', '0');
     setProp('WATCHDOG_ALERTED_AT', '');
+    setProp('WATCHDOG_ALERTED_AT_MODEL', '');
+    setProp('WATCHDOG_ALERTED_AT_NOKEY', '');
     setProp('WATCHDOG_LAST_OK', new Date().toISOString());
     return;
   }
@@ -2213,7 +2394,7 @@ function watchdogCheck() {
   setProp('WATCHDOG_FAILS', String(fails));
   console.log('守望者：備用模型連不上，連續失敗 ' + fails + ' 次');
   if (fails < 2) return;
-  watchdogAlert(s.ownerId, '查核機器人連不上 Gemini 備用模型，請檢查。');
+  watchdogAlert(s.ownerId, '查核機器人連續檢查不到 Gemini 備用模型（連不上、額度用完或金鑰有問題），請檢查。', 'MODEL');
 }
 
 // 手動備用：設定面板打開時會自動建立排程，這個函數是在編輯器裡手動建立用的，跑兩次不會重複。
@@ -2228,15 +2409,7 @@ function setupWatchdog() {
 
 // 設定面板打開時檢查排程：不存在就建立，面板最下面會顯示有沒有排程。
 function watchdogExists() {
-  try {
-    const triggers = ScriptApp.getProjectTriggers();
-    for (let i = 0; i < triggers.length; i++) {
-      if (triggers[i].getHandlerFunction() === 'watchdogCheck') return true;
-    }
-  } catch (err) {
-    console.log('檢查守望者排程失敗: ' + err);
-  }
-  return false;
+  return clockTriggerExists('watchdogCheck');
 }
 
 function ensureWatchdogTrigger() {
@@ -2282,9 +2455,13 @@ function formatSourceList(items) {
 // 這樣內文的 [1]、[2] 一定找得到。沒有真正的來源就不附（也不編）。
 // 數量是面板設定：超過就只取前面幾則（沒有搜尋時 Gemini 自己附的來源也一樣）。
 // 清單關掉時，內文的 [1]、[2] 也一起拿掉，不然編號指不到清單會讓人困惑；
-// 只有 1 到 99 的編號才拿掉，年份這種 [2024] 不動。
+// 只有 1 到 20 的編號才拿掉，年份 [2024] 和內容數字 [42] 不動。
 function stripCitationMarkers(text) {
-  return (text || '').replace(/\[(\d{1,2})(?:\s*,\s*\d{1,2})*\]/g, '').replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
+  // 只拿掉像引用編號的（1–20，來源最多 10 則）：[42] 這種可能是
+  // 回答內容本身的數字（公車路線、條文編號），不要吃掉。
+  return (text || '').replace(/\[(\d{1,2})(?:\s*,\s*\d{1,2})*\]/g, function (m, n) {
+    return parseInt(n, 10) <= 20 ? '' : m;
+  }).replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
 }
 function attachSources(text, items, limit, showSources) {
   if (!showSources) return stripCitationMarkers(stripModelSources(text));
@@ -2499,7 +2676,7 @@ function callGeminiModel(model, key, question, media, s, useTools, raw) {
 // 真正送一次請求。useTools=true 會附上 Google 搜尋。
 function tryOnce(model, key, question, media, useTools, s, raw) {
   s = s || settings();
-  const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
+  const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent'; // 金鑰放標頭，見下面 headers
 
   // raw=true 是輔助呼叫（讀圖、濃縮摘要）：不要附查核提示詞。
   // 附了會浪費輸入額度，還可能讓讀出的文字混入判決格式和引用編號，污染搜尋問題。
@@ -2521,6 +2698,7 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
     res = UrlFetchApp.fetch(url, {
       method: 'post',
       contentType: 'application/json',
+      headers: { 'x-goog-api-key': key },
       payload: JSON.stringify(payload),
       muteHttpExceptions: true
     });
@@ -2631,13 +2809,13 @@ function friendlyGeminiError(code, body, model) {
   if (code === 429) {
     const b = body || '';
     // 每天額度是比較嚴重的限制，兩個標記都在時先講每天的。
-    if (/PerDay/i.test(b)) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
+    if (/PerDay/i.test(b)) return '今天問太多了，免費額度用完了，明天再試。';
     if (/PerMinute/i.test(b)) return '問太快了，等一分鐘再試一次。';
     // retryDelay 要看秒數：等幾小時的是每天額度，不是每分鐘。
     const delay = b.match(/"retryDelay"\s*:\s*"([\d.]+)s"/);
     if (delay) {
       return parseFloat(delay[1]) > 120
-        ? '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。'
+        ? '今天問太多了，免費額度用完了，明天再試。'
         : '問太快了，等一分鐘再試一次。';
     }
     if (/per minute/i.test(b)) return '問太快了，等一分鐘再試一次。';
@@ -2647,7 +2825,7 @@ function friendlyGeminiError(code, body, model) {
       // 先看每分鐘：每分鐘滿了是更精確、恢復更快的診斷；每天真的用完時，
       // 下一次嘗試的每分鐘計數會是低的，到時再說「明天再試」。
       if (counts.min >= limits.rpm) return '問太快了，等一分鐘再試一次。';
-      if (counts.day >= limits.rpd) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
+      if (counts.day >= limits.rpd) return '今天問太多了，免費額度用完了，明天再試。';
     } else if (model) {
       console.log('429 分類：模型 ' + model + ' 不在免費額度表裡，無法用計數判斷每分鐘還是每天');
     }
@@ -2672,6 +2850,7 @@ function downloadLineImage(messageId) {
     });
     if (res.getResponseCode() !== 200) { console.log('下載圖片失敗，狀態碼：' + res.getResponseCode()); return { ok: false, reason: 'failed' }; }
     const bytes = res.getContent();
+    if (!bytes.length) return { ok: false, reason: 'failed' }; // 0 bytes 送去 Gemini 只會得到看不懂的 400
     if (bytes.length > VIDEO_MAX_BYTES) return { ok: false, reason: 'tooBig' };
     return { ok: true, data: Utilities.base64Encode(bytes) };
   } catch (err) {
@@ -2709,13 +2888,16 @@ function downloadLineVideo(messageId) {
         muteHttpExceptions: true
       });
     }
+    if (res.getResponseCode() === 202) return { ok: false, reason: 'preparing' }; // 轉檔說好了內容還沒好
     if (res.getResponseCode() !== 200) { console.log('下載影片失敗，狀態碼：' + res.getResponseCode()); return { ok: false, reason: 'failed' }; }
     const bytes = res.getContent();
+    if (!bytes.length) return { ok: false, reason: 'failed' };
     if (bytes.length > VIDEO_MAX_BYTES) return { ok: false, reason: 'tooBig' };
     let mimeType = 'video/mp4';
     try {
       const h = res.getHeaders() || {};
-      mimeType = h['Content-Type'] || h['content-type'] || 'video/mp4';
+      // 只要型別本身，參數（codecs=...）不要原樣送給 Gemini。
+      mimeType = String(h['Content-Type'] || h['content-type'] || 'video/mp4').split(';')[0].trim() || 'video/mp4';
     } catch (e) { mimeType = 'video/mp4'; }
     return { ok: true, data: Utilities.base64Encode(bytes), mimeType: mimeType };
   } catch (err) {
@@ -2736,12 +2918,12 @@ function checkVideo(token, messageId, pushTo, s, question) {
     if (dl.reason === 'tooBig') errMsg = '影片太大（超過 14MB，大約 45 秒的 720p 影片），無法查核。';
     else if (dl.reason === 'preparing') errMsg = '影片還在準備中，請等一下再傳一次。';
     else errMsg = '影片下載失敗，請再傳一次。';
-    if (!replyLine(token, errMsg, s) && pushTo) { if (pushLine(pushTo, errMsg)) markEventDone(token); }
+    replyOrPush(token, errMsg, s, pushTo);
     return;
   }
   const answer = askGemini(question || '請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
   if (!answer) return;
-  if (!replyLine(token, answer, s) && pushTo) { if (pushLine(pushTo, answer)) markEventDone(token); }
+  replyOrPush(token, answer, s, pushTo);
 }
 
 function replyMessages(replyToken, messages) {
@@ -2764,13 +2946,15 @@ function replyMessages(replyToken, messages) {
     });
     if (res.getResponseCode() !== 200) {
       console.log('LINE reply 失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
-      return false;
+      return false; // LINE 明確拒絕（token 過期等）：改推播是安全的，不會重複
     }
     markEventDone(replyToken);
     return true;
   } catch (err) {
+    // 連線層失敗：LINE 可能已經收到並送出了，只是回應遺失。
+    // 這時再推播會讓使用者收到兩份。回 'ambiguous'，呼叫端不要推播。
     console.log('LINE reply 連線失敗: ' + err);
-    return false;
+    return 'ambiguous';
   }
 }
 
@@ -2781,8 +2965,17 @@ function truncateForLine(text, s) {
   const t = (text || '').trim();
   const max = s.maxReplyChars || 5000;
   if (t.length <= max) return t;
-  if (max <= 2) return t.slice(0, max);
-  return t.slice(0, max - 2) + '……';
+  if (max <= 2) return safeSlice(t, max);
+  // 來源清單在尾巴：直接切尾會把清單切一半、網址斷掉。
+  // 正文切短、清單完整保留（清單本身太長就照舊切）。
+  const srcAt = t.lastIndexOf('\n\n資料來源：');
+  if (srcAt !== -1) {
+    const sources = t.slice(srcAt);
+    if (sources.length < max - 100) {
+      return safeSlice(t.slice(0, srcAt), max - sources.length - 2) + '……' + sources;
+    }
+  }
+  return safeSlice(t, max - 2) + '……';
 }
 
 // 這則事件已經送出回覆了：去重標記改寫成 'done'，LINE 重送直接跳過。
@@ -2800,7 +2993,8 @@ function replyLine(replyToken, text, s) {
 // 查核慢的時候（抓連結、搜尋、重試）很容易超過回覆期限；
 // 推送算額度，但只在回覆失敗時才推，總比使用者什麼都收不到好。
 function replyOrPush(replyToken, text, s, pushTo) {
-  if (replyLine(replyToken, text, s)) return true;
+  const r = replyLine(replyToken, text, s);
+  if (r === true || r === 'ambiguous') return true;
   if (pushTo && pushLine(pushTo, text)) { markEventDone(replyToken); return true; }
   return false;
 }
@@ -2834,5 +3028,10 @@ function replyFlex(replyToken, flex) {
     '名單：' + (s.listsUpdated || '未更新'),
     '直接改：傳送「字數 <數字>」「提示詞」'
   ];
-  return replyLine(replyToken, lines.join('\n'), s);
+  const text = lines.join('\n');
+  const r = replyLine(replyToken, text, s);
+  if (r === true || r === 'ambiguous') return true;
+  // 文字版回覆也被拒（token 過期）：推播給擁有者，不要讓面板操作無聲消失。
+  if (s.ownerId && pushLine(s.ownerId, text)) { markEventDone(replyToken); return true; }
+  return false;
 }

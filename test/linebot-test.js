@@ -215,7 +215,9 @@ function fresh() {
     HtmlService: {
       createHtmlOutput: (s) => ({ isHtml: true, getContent: () => s }),
     },
-    Utilities: { base64Encode: (b) => Buffer.from(b).toString('base64'), sleep: (ms) => { sleeps.push(ms); } },
+    Utilities: { base64Encode: (b) => Buffer.from(b).toString('base64'), sleep: (ms) => { sleeps.push(ms); },
+      newBlob: (str) => ({ getBytes: () => Buffer.from(str, 'utf8') }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
   };
   vm.createContext(sandbox);
   vm.runInContext(CODE, sandbox);
@@ -398,11 +400,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.12', () => {
+t('14. doPost logs Bot version 1.3.13', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.12') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.13') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -960,13 +962,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.12') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.13') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.12') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.13') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1756,7 +1758,7 @@ t('121. watchdog: both models fail twice, push sent to owner once', () => {
   e.sb.watchdogCheck();
   eq(e.pushes.length, 1, 'one push on second failure');
   eq(e.pushes[0].to, 'Uowner', 'push goes to owner');
-  assert(e.pushes[0].messages[0].text.indexOf('連不上 Gemini') !== -1, 'alert text: ' + e.pushes[0].messages[0].text);
+  assert(e.pushes[0].messages[0].text.indexOf('備用模型') !== -1, 'alert text: ' + e.pushes[0].messages[0].text);
   // 持續故障不能每 30 分鐘推一則燒額度：同一天只推一則，失敗次數繼續累計
   e.sb.watchdogCheck();
   e.sb.watchdogCheck();
@@ -4172,6 +4174,46 @@ t('317. re-audit: attachSources empty body and composite citations', () => {
   eq(e.sb.attachSources('資料來源：\n- A https://a.example', [{ title: 'A', url: 'https://a.example' }], 8, true), '', 'source-only body empty');
   const out = e.sb.attachSources('結論 [1, 7] 和 [0]。', [{ title: 'A', url: 'https://a.example' }], 8, true);
   assert(out.indexOf('[1, 7]') === -1 && out.indexOf('[0]') === -1, 'composite/zero stripped: ' + out);
+});
+
+t('318. everything: entity decoding single pass with numeric entities', () => {
+  const e = fresh();
+  e.state.linkHtml = '<html><body>&amp;lt;tag&amp;gt; &#20013;&#x6587; &hellip;</body></html>';
+  const text = e.sb.fetchLinkText('https://example.com/a');
+  assert(text.indexOf('&lt;tag&gt;') !== -1, 'no double decode: ' + text);
+  assert(text.indexOf('中文') !== -1, 'numeric entities decoded: ' + text);
+});
+
+t('319. everything: firstUrl cuts glued CJK, keeps wikipedia', () => {
+  const e = fresh();
+  eq(e.sb.firstUrl('看這個 https://example.com/a很好看'), 'https://example.com/a', 'glued CJK cut');
+  eq(e.sb.firstUrl('https://zh.wikipedia.org/wiki/台灣'), 'https://zh.wikipedia.org/wiki/台灣', 'wikipedia kept');
+});
+
+t('320. everything: caption preference manual Traditional first', () => {
+  const e = fresh();
+  const asr = { baseUrl: 'https://x/asr', languageCode: 'zh-Hant', kind: 'asr' };
+  const manual = { baseUrl: 'https://x/manual', languageCode: 'zh-Hant' };
+  const hans = { baseUrl: 'https://x/hans', languageCode: 'zh-Hans' };
+  eq(e.sb.pickCaptionTrack([asr, hans, manual]), manual, 'manual Hant wins');
+});
+
+t('321. everything: setAllAllowed on deletes list (future members too)', () => {
+  const e = fresh();
+  e.props.set('ALLOW_G1', JSON.stringify({ Ua: true }));
+  e.sb.setAllAllowed('G1', true);
+  eq(e.sb.isAllowed('G1', 'Unew'), true, 'new member allowed');
+  e.sb.setAllAllowed('G1', false);
+  eq(e.sb.isAllowed('G1', 'Ua'), false, 'all off');
+});
+
+t('322. everything: truncateForLine keeps source list whole', () => {
+  const e = fresh();
+  e.props.set('MAX_REPLY_CHARS', '300');
+  const body = '結論。' + 'x'.repeat(400);
+  const out = e.sb.truncateForLine(body + '\n\n資料來源：\n- A：https://a.example [1]', e.sb.settings());
+  assert(out.length <= 300, 'within limit: ' + out.length);
+  assert(out.indexOf('https://a.example [1]') !== -1, 'source intact');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
