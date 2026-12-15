@@ -86,7 +86,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.10';
+const SCRIPT_VERSION = '1.3.11';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -651,7 +651,7 @@ function tierLabel(tier) {
 // 訊息沒提到中國時，不用 .cn 來源：它們受中國政府管制，不是獨立查核的好來源。
 // 但 .cn 規則抓不到 .com 的官媒，所以新華社、央視、中新社、環球網要另外列。
 // 訊息提到中國時才用 .cn 來源——那時它們才是第一手資料。
-const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com'];
+const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com'];
 function isChinaTopic(text) {
   return /中國|大陸|中共|兩岸|香港|澳門|北京|上海/.test(text || '');
 }
@@ -732,14 +732,26 @@ function decodeDenylist(text) {
 function updateCredibilityLists() {
   const found = {};
   let cred1n = 0, ubn = 0, farmn = 0;
+  // 三個來源都要下載成功才換名單。任何一個來源掛了就保留舊名單：
+  // 只用剩下的來源更新，會把掛掉那個來源的網域（例如台灣內容農場）
+  // 整批弄丟，而且要等下個月才會回來，期間完全沒有警告。
+  let cred1Ok = false, ubOk = false, farmOk = false;
+  // 網域正規化：www. 開頭的存進去永遠比對不到（hostOf 會把 www. 拿掉）；
+  // 共用主機的母網域（pixnet.net 這種）存進去會把底下所有網站都擋掉。
+  function addDomain(d) {
+    d = String(d || '').toLowerCase().replace(/^www\./, '');
+    if (!d || d === 'pixnet.net' || d === 'blog.fc2.com' || d === 'wordpress.com') return;
+    found[d] = true;
+  }
   try {
     const res = UrlFetchApp.fetch(CRED1_URL, { muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
       const data = JSON.parse(res.getContentText());
       Object.keys(data).forEach(function (d) {
         const entry = data[d] || {};
-        if (typeof entry.s === 'number' && entry.s <= 0.50) { found[d.toLowerCase()] = true; cred1n++; }
+        if (typeof entry.s === 'number' && entry.s <= 0.50) { addDomain(d); cred1n++; }
       });
+      cred1Ok = true;
     } else {
       console.log('CRED-1 下載失敗: ' + res.getResponseCode());
     }
@@ -751,8 +763,9 @@ function updateCredibilityLists() {
     if (res.getResponseCode() === 200) {
       res.getContentText().split('\n').forEach(function (line) {
         const m = line.trim().match(/^\*:\/\/(\*\.)?([a-z0-9.-]+)\/?\*?$/);
-        if (m) { found[m[2].toLowerCase()] = true; ubn++; }
+        if (m) { addDomain(m[2]); ubn++; }
       });
+      ubOk = true;
     } else {
       console.log('uBlacklist 下載失敗: ' + res.getResponseCode());
     }
@@ -762,12 +775,18 @@ function updateCredibilityLists() {
   try {
     const res = UrlFetchApp.fetch(TERMINATOR_URL, { muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
-      parseTerminatorList(res.getContentText()).forEach(function (d) { found[d] = true; farmn++; });
+      parseTerminatorList(res.getContentText()).forEach(function (d) { addDomain(d); farmn++; });
+      farmOk = true;
     } else {
       console.log('內容農場清單下載失敗: ' + res.getResponseCode());
     }
   } catch (e) {
     console.log('內容農場清單下載失敗: ' + e);
+  }
+  if (!cred1Ok || !ubOk || !farmOk) {
+    console.log('可信度名單更新取消：有來源下載失敗（CRED-1 ' + (cred1Ok ? 'ok' : '失敗') +
+      '，uBlacklist ' + (ubOk ? 'ok' : '失敗') + '，內容農場 ' + (farmOk ? 'ok' : '失敗') + '），舊名單不動');
+    return false;
   }
   // 子網域多餘：如果上一層已經在名單裡（例如 youthwant.com.tw 在，
   // reg.youthwant.com.tw 就不用存），比對時本來就會往上找。
@@ -780,6 +799,13 @@ function updateCredibilityLists() {
     console.log('可信度名單更新失敗：三個來源都沒有拿到網域，舊名單不動');
     return false;
   }
+  // 名單一個月內不會合法地少掉一半；少一半以上表示有來源回了空的或壞的內容
+  // （下載成功但內容是錯誤頁面），保留舊名單，不要把防護弄丟。
+  const oldTotal = Object.keys(getDenylist()).length;
+  if (oldTotal > 0 && domains.length < oldTotal / 2) {
+    console.log('可信度名單更新取消：新名單只有 ' + domains.length + ' 個，舊名單有 ' + oldTotal + ' 個，少了一半以上，舊名單不動');
+    return false;
+  }
   const joined = encodeDenylist(domains);
   if (joined.length > MAX_DENY_CHARS) {
     console.log('可信度名單太大（' + joined.length + ' 字），超過上限，舊名單不動');
@@ -789,9 +815,12 @@ function updateCredibilityLists() {
   for (let i = 0; i < joined.length; i += DENY_CHUNK) chunks.push(joined.slice(i, i + DENY_CHUNK));
   const props = PropertiesService.getScriptProperties();
   const oldCount = parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0;
-  for (let i = 0; i < oldCount; i++) props.deleteProperty('DENY_' + i);
+  // 先把新格子原地覆寫，再改格子數，最後刪多出來的舊格子。
+  // 中途被打斷或有人同時在讀，讀到的頂多是新舊混合的名單，
+  // 不會讀到空的或被截斷的名單（先刪後寫會）。
   chunks.forEach(function (c, i) { props.setProperty('DENY_' + i, c); });
   props.setProperty('DENY_COUNT', String(chunks.length));
+  for (let i = chunks.length; i < oldCount; i++) props.deleteProperty('DENY_' + i);
   props.setProperty('LISTS_UPDATED', new Date().toISOString().slice(0, 10));
   _denyCache = null;
   console.log('可信度名單已更新：CRED-1 ' + cred1n + ' 個，uBlacklist ' + ubn + ' 個，內容農場 ' + farmn + ' 個，去重後 ' + domains.length + ' 個，' + chunks.length + ' 格');

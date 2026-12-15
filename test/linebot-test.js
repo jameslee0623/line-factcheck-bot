@@ -398,11 +398,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.10', () => {
+t('14. doPost logs Bot version 1.3.11', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.10') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.11') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -960,13 +960,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.10') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.11') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.10') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.11') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1494,13 +1494,15 @@ t('104. list update merges CRED-1 + uBlacklist, dedups, chunks at 8000', () => {
   eq(e.props.get('LISTS_UPDATED'), new Date().toISOString().slice(0, 10), 'date stamped');
 });
 
-t('105. one list down -> other still used; both down -> old list kept', () => {
+t('105. one list down -> old list kept (no subset replacement)', () => {
   const e = fresh();
+  setProps(e, { DENY_COUNT: '1', DENY_0: 'old.com', LISTS_UPDATED: '2026-10-01' });
   e.state.cred1 = 'throw';
   e.state.ublocklist = '*://*.ub1.com/*\n*://ub2.com/*\n';
-  eq(e.sb.updateCredibilityLists(), true, 'update ok with one source');
-  eq(e.props.get('DENY_0'), 'com:ub1,ub2', 'only ublocklist domains (encoded)');
-  // 兩個都壞：回 false，舊名單不動
+  eq(e.sb.updateCredibilityLists(), false, 'one source down -> false');
+  eq(e.props.get('DENY_0'), 'old.com', 'old list kept, not replaced by subset');
+  eq(e.props.get('LISTS_UPDATED'), '2026-10-01', 'old date kept');
+  // 兩個都壞：一樣保留舊名單
   const e2 = fresh();
   setProps(e2, { DENY_COUNT: '1', DENY_0: 'old.com', LISTS_UPDATED: '2026-10-01' });
   e2.state.cred1 = 'throw';
@@ -3565,6 +3567,37 @@ t('265. ?setup returns a real HTML page, not plain text', () => {
   assert(out.getContent().indexOf('<table>') !== -1, 'page has a table');
   assert(out.getContent().indexOf('background:#1e1e1e') !== -1, 'dark background');
   eq(e.sb.doGet().getContent(), 'LINE 查核機器人運作中', 'plain doGet still text');
+});
+
+t('266. denylist shrink guard: new list under half of old -> old kept', () => {
+  const e = fresh();
+  // 舊名單 100 個網域；三個來源都下載成功，但內容幾乎是空的（上游壞掉回錯誤頁）
+  const old = [];
+  for (let i = 0; i < 100; i++) old.push('old' + i + '.com');
+  setProps(e, { DENY_COUNT: '1', DENY_0: old.join(','), LISTS_UPDATED: '2026-10-01' });
+  e.state.cred1 = { 'bad1.com': { c: 'u', s: 0.1 } };
+  e.state.ublocklist = '';
+  e.state.terminator = '';
+  eq(e.sb.updateCredibilityLists(), false, 'shrunk list rejected');
+  eq(e.props.get('DENY_0'), old.join(','), 'old list kept');
+});
+
+t('267. denylist normalization: www. stripped, shared-host parents dropped', () => {
+  const e = fresh();
+  e.state.cred1 = { 'www.bad1.com': { c: 'u', s: 0.1 }, 'pixnet.net': { c: 'u', s: 0.1 }, 'wordpress.com': { c: 'u', s: 0.1 } };
+  e.state.ublocklist = '*://*.www.bad2.com/*\n';
+  e.state.terminator = '';
+  eq(e.sb.updateCredibilityLists(), true, 'update ok');
+  assert(e.sb.isDenylisted('https://www.bad1.com/a'), 'www.bad1 stored as bad1, matches');
+  assert(e.sb.isDenylisted('https://bad2.com/a'), 'ublocklist www stripped');
+  assert(!e.sb.isDenylisted('https://someone.pixnet.net/a'), 'pixnet parent not stored');
+  assert(!e.sb.isDenylisted('https://someone.wordpress.com/a'), 'wordpress parent not stored');
+});
+
+t('268. cgtn.com blocked like other state media', () => {
+  const e = fresh();
+  assert(e.sb.isBlockedSource('https://www.cgtn.com/news/1'), 'cgtn blocked');
+  assert(e.sb.isBlockedSource('https://news.cgtn.com/a'), 'cgtn subdomain blocked');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
