@@ -381,11 +381,21 @@ function claimOwner(userId) {
 }
 
 // ---------- 設定面板狀態 ----------
+// 面板「等輸入」狀態有 10 分鐘期限：按了更改觸發詞又放著不管，
+// 之後傳的查核問題不能被當成設定值吃掉（觸發詞會被整組換掉）。
+// 面板操作都是馬上接著打字的，10 分鐘綽綽有餘。
+const PANEL_STATE_TTL_MS = 10 * 60 * 1000;
 function panelState(ownerId) {
-  return jsonProp('PANEL_' + ownerId, {});
+  const st = jsonProp('PANEL_' + ownerId, {});
+  if (st && st.step && (!st.ts || Date.now() - st.ts > PANEL_STATE_TTL_MS)) {
+    clearPanelState(ownerId);
+    return {};
+  }
+  return st || {};
 }
 
 function savePanelState(ownerId, st) {
+  if (st && st.step) st.ts = Date.now();
   setProp('PANEL_' + ownerId, JSON.stringify(st));
 }
 
@@ -1278,6 +1288,16 @@ function startsWithTrigger(text, triggers) {
   return triggers.some(function (t) { return lower.indexOf(t.toLowerCase()) === 0; });
 }
 
+// 觸發詞 + 空格 + 內容 = 查核問題（「查 台積電...」）。
+// 觸發詞後面直接接字的不算（「查核時要先...」是提示詞開頭，不是問題）。
+function startsWithTriggerQuery(text, triggers) {
+  const t = text || '';
+  const lower = t.toLowerCase();
+  return triggers.some(function (tr) {
+    return lower.indexOf(tr.toLowerCase()) === 0 && /\s/.test(t.charAt(tr.length));
+  });
+}
+
 function shouldAnswer(msg, text, isGroup, s, src) {
   // 手動觸發（@ / 觸發詞）任何人都可以用，不受字數和名單限制
   if (isMentioned(msg)) return true;
@@ -1348,20 +1368,31 @@ function handlePanelText(token, text, userId, s) {
   const st = panelState(userId);
   if (!st.step) return false;
 
+  // 正在等設定值時傳來查核問題（觸發詞 + 空格 + 內容，例如「查 台積電...」）：
+  // 那是想查核，不是想改設定。取消等待，讓訊息照正常流程查核，不要吃掉它。
+  // 觸發詞後面沒空格的不算（提示詞可以是「查核時要先...」開頭，照樣存得進去）。
+  if (startsWithTriggerQuery(text, s.triggers)) {
+    clearPanelState(userId);
+    return false;
+  }
+
   if (st.step === 'await_prompt') {
-    // 正在等提示詞時，如果傳來的是查核觸發詞（例如「查 台積電...」），
-    // 那是想查核，不是想改提示詞：取消等待，讓訊息照正常流程查核，不要吃掉它。
-    if (startsWithTrigger(text, s.triggers)) {
+    try {
+      setProp('SYSTEM_PROMPT', text);
+    } catch (e) {
+      // 提示詞太長超過屬性上限：清掉等待狀態並明講，
+      // 不然之後每則訊息都會重試同一個存不進去的提示詞，查核全被擋住。
       clearPanelState(userId);
-      return false;
+      replyLine(token, '提示詞太長，存不進去。請縮短後再試一次。', s);
+      return true;
     }
-    setProp('SYSTEM_PROMPT', text);
     clearPanelState(userId);
     replyMessages(token, [{ type: 'text', text: '提示詞已更新。' }, panelFlex(settings())]);
     return true;
   }
   if (st.step === 'await_number') {
-    const n = parseInt(text, 10);
+    // 只接受純數字：parseInt 會把 200abc、200.9 都當 200，默默存了沒打的值。
+    const n = /^\d+$/.test(text.trim()) ? parseInt(text.trim(), 10) : NaN;
     const limits = { AUTO_MIN_CHARS: [0, 10000], MAX_REPLY_CHARS: [100, 5000], MAX_OUTPUT_TOKENS: [100, 65536], MAX_SEARCH_QUERY_CHARS: [10, 10000], MAX_ANSWER_CHARS: [100, 2000], MAX_SOURCES: [1, 10], REMEMBER_HOURS: [1, 6], REMEMBER_COUNT: [5, 50] };
     const lim = limits[st.key] || [0, 10000];
     if (isNaN(n) || n < lim[0] || n > lim[1]) {
@@ -1399,17 +1430,19 @@ function handlePostback(ev) {
     return;
   }
   const userId = src.userId;
-  // 按了按鈕就表示換操作了，取消進行中的文字輸入
-  clearPanelState(userId);
   const data = (ev.postback && ev.postback.data) || '';
   const p = data.split(':');
   if (p[0] !== 'panel') return;
   // 連點同一個按鈕：每次點都是新的 postback 事件（新 token），去重擋不住；
   // 同一個人 10 秒內重複同一個操作只算一次，不然切換開關會連翻兩次等於沒動。
+  // 去重要在清狀態之前：第二下如果先清掉第一下剛建立的「等輸入」狀態，
+  // 之後打的數字就變成查核問題，設定永遠存不進去。
   const cache = CacheService.getScriptCache();
   const pbKey = 'pb:' + userId + ':' + data;
   if (cache.get(pbKey)) return;
   cache.put(pbKey, '1', 10);
+  // 按了按鈕就表示換操作了，取消進行中的文字輸入
+  clearPanelState(userId);
 
   if (p[1] === 'home') {
     replyFlex(token, panelFlex(settings()));

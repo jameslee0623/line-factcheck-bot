@@ -3659,6 +3659,78 @@ t('274. .ac. only counts as academic at the end of the host', () => {
   eq(e.sb.sourceTier('https://fake.ac.evil.com/a'), 3, 'spoofed ac not tier 1');
 });
 
+t('275. stale panel state expires: later fact-check query does not replace triggers', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:triggers' }));
+  eq(JSON.parse(e.props.get('PANEL_Uowner')).step, 'await_triggers', 'waiting for triggers');
+  // 模擬放了 11 分鐘：把狀態時間改舊
+  const st = JSON.parse(e.props.get('PANEL_Uowner'));
+  st.ts = Date.now() - 11 * 60 * 1000;
+  e.props.set('PANEL_Uowner', JSON.stringify(st));
+  e.sb.handleEvent(msgEv({ text: '查 台積電要被美國罰款是真的嗎' }));
+  eq(e.props.has('TRIGGERS'), false, 'triggers not overwritten by stale state');
+  eq(geminiCalls(e).length, 1, 'query checked normally');
+});
+
+t('276. fact-check query while awaiting triggers/number escapes the wait', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:triggers' }));
+  e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  eq(e.props.has('TRIGGERS'), false, 'triggers not replaced by query');
+  eq(geminiCalls(e).length, 1, 'query checked');
+  const e2 = fresh();
+  e2.props.set('GEMINI_API_KEY', 'k');
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.props.set('OWNER_USER_ID', 'Uowner');
+  e2.sb.handleEvent(postEv({ data: 'panel:num:AUTO_MIN_CHARS' }));
+  e2.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  eq(e2.props.has('AUTO_MIN_CHARS'), false, 'number not set by query');
+  eq(geminiCalls(e2).length, 1, 'query checked');
+});
+
+t('277. prompt starting with 查核 can be saved', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ text: '提示詞' }));
+  e.sb.handleEvent(msgEv({ text: '查核時要先肯定正確的部分，再補充說明。' }));
+  eq(e.props.get('SYSTEM_PROMPT'), '查核時要先肯定正確的部分，再補充說明。', 'prompt saved');
+  eq(geminiCalls(e).length, 0, 'not sent to Gemini as a question');
+});
+
+t('278. double-tap on 更改數字 keeps the await state; number then saves', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:num:AUTO_MIN_CHARS' }));
+  e.sb.handleEvent(postEv({ data: 'panel:num:AUTO_MIN_CHARS' }));
+  eq(JSON.parse(e.props.get('PANEL_Uowner')).step, 'await_number', 'state survives double-tap');
+  e.sb.handleEvent(msgEv({ text: '50' }));
+  eq(e.props.get('AUTO_MIN_CHARS'), '50', 'number saved');
+});
+
+t('279. await_number rejects partial numbers', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:num:AUTO_MIN_CHARS' }));
+  e.sb.handleEvent(msgEv({ text: '200abc' }));
+  eq(e.props.has('AUTO_MIN_CHARS'), false, '200abc not saved as 200');
+  e.sb.handleEvent(msgEv({ text: '200.9' }));
+  eq(e.props.has('AUTO_MIN_CHARS'), false, '200.9 not saved as 200');
+  e.sb.handleEvent(msgEv({ text: '200' }));
+  eq(e.props.get('AUTO_MIN_CHARS'), '200', 'clean number saves');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
