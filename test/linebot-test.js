@@ -4157,6 +4157,23 @@ t('315. round2: monthly check notifies owner on switch and on failure', () => {
   assert(e.pushes.some(p => JSON.stringify(p).indexOf('已換成') !== -1), 'owner notified of switch');
 });
 
+t('316. re-audit: panel await escapes question without question mark', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:triggers' }));
+  e.sb.handleEvent(msgEv({ text: '台積電會倒嗎' }));
+  assert(!e.props.get('TRIGGERS'), 'question not saved as triggers');
+});
+
+t('317. re-audit: attachSources empty body and composite citations', () => {
+  const e = fresh();
+  eq(e.sb.attachSources('資料來源：\n- A https://a.example', [{ title: 'A', url: 'https://a.example' }], 8, true), '', 'source-only body empty');
+  const out = e.sb.attachSources('結論 [1, 7] 和 [0]。', [{ title: 'A', url: 'https://a.example' }], 8, true);
+  assert(out.indexOf('[1, 7]') === -1 && out.indexOf('[0]') === -1, 'composite/zero stripped: ' + out);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));

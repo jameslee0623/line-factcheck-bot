@@ -262,6 +262,8 @@ function setupPage() {
           row('Webhook', 'bad', '網址裡的密鑰不對（或沒帶 ?token=），機器人會拒絕所有訊息。請把 LINE 後台的 webhook 網址改成部署網址 + ?token= + WEBHOOK_TOKEN 的值');
         } else if (!webhookToken && endpointToken) {
           row('Webhook', 'warn', '網址有帶密鑰，但這裡沒設 WEBHOOK_TOKEN（不會驗證）');
+        } else if (!ownUrl) {
+          row('Webhook', 'warn', '無法確認指到哪個部署（拿不到自己的網址）' + (webhookToken ? '，密鑰正確' : ''));
         } else {
           row('Webhook', 'ok', '已設定，指到這個部署' + (webhookToken ? '，密鑰正確' : ''));
         }
@@ -358,6 +360,8 @@ function setupPage() {
     row('擁有者', 'warn', '未設定（第一次在 1:1 傳送「設定」的人會成為擁有者）');
   } else if (!ownerRaw.trim()) {
     row('擁有者', 'bad', 'OWNER_USER_ID 只有空白——設定面板誰都進不去，請刪掉這個屬性重新認領');
+  } else if (ownerRaw !== ownerRaw.trim()) {
+    row('擁有者', 'warn', 'OWNER_USER_ID 前後有空白，機器人會自動忽略空白；建議清掉');
   } else {
     row('擁有者', 'ok', '已設定（進不去設定面板的話，刪掉 OWNER_USER_ID 重新認領）');
   }
@@ -431,7 +435,7 @@ function settings() {
     showChecking: toggleProp('SHOW_CHECKING', false),
     dark: toggleProp('DARK_BG', true),
     listsUpdated: prop('LISTS_UPDATED', ''),
-    ownerId: prop('OWNER_USER_ID', '')
+    ownerId: prop('OWNER_USER_ID', '').trim() // 前後空白會讓擁有者比對永遠失敗
   };
 }
 
@@ -614,8 +618,15 @@ function fetchLinkText(url) {
     // 10 萬字大約是 50 頁文章，摘要看得到全文重點；再長的尾巴捨棄。
     // 編碼：標頭有寫 charset 就照它解；沒寫又解出一堆替代字元（�）時，
     // 多半是只在 meta 宣告 Big5 的舊台灣網站，改用 Big5 再解一次。
-    const charsetMatch = ctype.match(/charset=([a-z0-9-]+)/);
-    let html = (charsetMatch ? res.getContentText(charsetMatch[1]) : res.getContentText()).slice(0, 500000);
+    const charsetMatch = ctype.match(/charset=([a-z0-9_-]+)/);
+    let html = '';
+    try {
+      html = (charsetMatch ? res.getContentText(charsetMatch[1]) : res.getContentText()).slice(0, 500000);
+    } catch (e) {
+      // 不支援的 charset（shift_jis 寫法等）會丟例外：退回預設解法，
+      // 不要讓整篇文章因為編碼標籤讀不到。
+      html = res.getContentText().slice(0, 500000);
+    }
     if (!charsetMatch && (html.match(/\uFFFD/g) || []).length > 20) {
       try { html = res.getContentText('Big5').slice(0, 500000); } catch (e) { /* 解不了就用原本的 */ }
     }
@@ -758,7 +769,8 @@ function linkEnrichment(url, s, messageText) {
   // 登入牆/同意頁（Facebook、Instagram 貼文常回 200 的登入頁）：抓到的
   // 不是文章，是「請登入」樣板，拿去當內文只會得到自信的錯誤查核。
   // 短文 + 登入字眼就當讀取失敗，走下面的警告路。
-  if (page && page.length < 800 && /(log ?in|sign ?in|登入|註冊帳號|cookie)/i.test(page)) page = '';
+  if (page && page.length < 800 && /(log ?in|sign ?in|登入)/i.test(page) &&
+      /(create (an )?account|sign ?up|註冊|忘記密碼|forgot|facebook|instagram)/i.test(page)) page = '';
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
@@ -905,17 +917,20 @@ function updateCredibilityLists() {
   function addDomain(d) {
     d = String(d || '').toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
     // 形狀驗證：含 ; , : / 空白的條目會弄壞壓縮格式（整組網域默默消失）
-    // 或永遠比對不到。不是合法網域形狀就丟掉。
-    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) return;
+    // 或永遠比對不到。不是合法網域形狀就丟掉。回傳有沒有真的存進去，
+    // 來源計數只算存進去的，零網域保護才擋得住。
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) return false;
     // 公共後綴和共用主機母網域不能存：存了 gov.tw 會把所有政府網站擋掉，
     // 存了 blogspot.com 會擋掉上面所有部落格。比對是往上走的，母網域
     // 一進名單，底下全部中獎。
     if (d === 'pixnet.net' || d === 'blog.fc2.com' || d === 'wordpress.com' ||
-        d === 'blogspot.com' || d === 'github.io' || d === 'tumblr.com') return;
+        d === 'blogspot.com' || d === 'github.io' || d === 'tumblr.com' ||
+        d === 'sites.google.com') return false;
     const labels = d.split('.');
     if (labels.length === 2 && labels[1].length === 2 &&
-        /^(gov|com|org|net|edu|ac|co|ne|or|ad|id|mil|info)$/.test(labels[0])) return;
+        /^(gov|com|org|net|edu|ac|co|ne|or|ad|id|mil|info|sch)$/.test(labels[0])) return false;
     found[d] = true;
+    return true;
   }
   try {
     const res = UrlFetchApp.fetch(CRED1_URL, { muteHttpExceptions: true });
@@ -923,7 +938,7 @@ function updateCredibilityLists() {
       const data = JSON.parse(res.getContentText());
       Object.keys(data).forEach(function (d) {
         const entry = data[d] || {};
-        if (typeof entry.s === 'number' && entry.s <= 0.50) { addDomain(d); cred1n++; }
+        if (typeof entry.s === 'number' && entry.s <= 0.50 && addDomain(d)) cred1n++;
       });
       cred1Ok = true;
     } else {
@@ -937,7 +952,7 @@ function updateCredibilityLists() {
     if (res.getResponseCode() === 200) {
       res.getContentText().split('\n').forEach(function (line) {
         const m = line.trim().match(/^\*:\/\/(\*\.)?([a-z0-9.-]+)\/?\*?$/);
-        if (m) { addDomain(m[2]); ubn++; }
+        if (m && addDomain(m[2])) ubn++;
       });
       ubOk = true;
     } else {
@@ -949,7 +964,7 @@ function updateCredibilityLists() {
   try {
     const res = UrlFetchApp.fetch(TERMINATOR_URL, { muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
-      parseTerminatorList(res.getContentText()).forEach(function (d) { addDomain(d); farmn++; });
+      parseTerminatorList(res.getContentText()).forEach(function (d) { if (addDomain(d)) farmn++; });
       farmOk = true;
     } else {
       console.log('內容農場清單下載失敗: ' + res.getResponseCode());
@@ -1066,13 +1081,13 @@ function exaSearch(query, s) {
     rawResults.forEach(function (r) {
       if (!r || typeof r !== 'object' || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) return;
       if (seenUrls[r.url]) return; // 同一個網址出現兩次只算一則，不然佔兩個來源名額
-      seenUrls[r.url] = true;
       // 優先用 highlights（問句相關的段落），沒有才用整頁文字開頭。
       const highlights = Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '');
       const content = (highlights || (typeof r.text === 'string' ? r.text : '')).slice(0, 500);
       const title = typeof r.title === 'string' ? r.title : '';
       if (!title && !content) return;
+      seenUrls[r.url] = true; // 有內容的才佔名額，空的那筆不能擋掉後面有內容的同網址
       results.push({ title: title, url: String(r.url), content: content });
     });
     console.log('Exa 搜尋：找到 ' + results.length + ' 則結果');
@@ -1576,7 +1591,7 @@ function handlePanelText(token, text, userId, s) {
   // 像問題的文字（問號結尾、帶連結）也是想查核，不是設定值：
   // 按了更改按鈕被打斷、10 分鐘內回來問問題，不能把問題存成提示詞/觸發詞。
   // 代價：提示詞不能用問號結尾一次存完——不破壞設定比較重要。
-  if (/[？?]$/.test(text.trim()) || firstUrl(text)) {
+  if (/[？?嗎呢]$/.test(text.trim()) || (st.step !== 'await_prompt' && firstUrl(text))) {
     clearPanelState(userId);
     return false;
   }
@@ -1612,7 +1627,7 @@ function handlePanelText(token, text, userId, s) {
   if (st.step === 'await_triggers') {
     const list = splitList(text.replace(/，/g, ','));
     // 觸發詞是短詞：整句話（太長、帶句號）不是觸發詞表，是問題被誤吃。
-    if (list.some(function (x) { return x.length > 30 || /[。！]/.test(x); })) {
+    if (list.some(function (x) { return x.length > 12 || /[。！？嗎]/.test(x); })) {
       clearPanelState(userId);
       return false;
     }
@@ -2245,7 +2260,15 @@ function stripModelSources(text) {
   // 模型自己寫的來源清單有幾種開頭寫法，都要拿掉，機器人附真的清單。
   const m = (text || '').match(/(^|\n)\s*(資料來源|參考資料)\s*[：:]/);
   if (!m) return text;
-  return text.slice(0, m.index).trim();
+  // 回答第一行就寫「資料來源：衛生署指出…」是內容不是清單：後面沒有
+  // 清單形狀的行（- 開頭或帶網址）就不切。
+  if (m.index === 0 && !/\n\s*(-|https?:\/\/)/.test(text)) return text;
+  let body = text.slice(0, m.index).trim();
+  // 清單後面接的系統註記（截斷/被擋/無法搜尋）要留著，不能跟清單一起切掉。
+  const tail = text.slice(m.index);
+  const note = tail.match(/（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）/);
+  if (note) body = (body ? body + '\n' : '') + note[0];
+  return body;
 }
 
 function formatSourceList(items) {
@@ -2269,9 +2292,16 @@ function attachSources(text, items, limit, showSources) {
   // 沒有真來源時，模型自己編的 [1] 編號和來源清單也要拿掉，不能留著騙人。
   if (!items.length) return stripCitationMarkers(stripModelSources(text));
   // 指到清單外的編號（清單 3 則、內文寫 [7]）也要拿掉，不然編號指到空氣。
-  const body = stripModelSources(text).replace(/\[(\d{1,2})\]/g, function (m, n) {
-    return parseInt(n, 10) <= items.length ? m : '';
-  });
+  const body = stripModelSources(text).replace(/\[([\d,\s]+)\]/g, function (m, nums) {
+    const ok = nums.split(',').every(function (n) {
+      const v = parseInt(n.trim(), 10);
+      return v >= 1 && v <= items.length;
+    });
+    return ok ? m : '';
+  }).trim();
+  // 正文剝完是空的（模型只寫了來源清單）就回空，讓呼叫端換成錯誤訊息，
+  // 不要只送一份沒有判決的來源清單給長輩。
+  if (!body) return '';
   return body + '\n\n資料來源：\n' + formatSourceList(items);
 }
 
@@ -2336,7 +2366,10 @@ function askGemini(question, media, s, searchQuery) {
         let slug = '';
         try { slug = decodeURIComponent(urlPath(slugUrl)); } catch (e) { slug = urlPath(slugUrl); }
         slug = slug.replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
-        if (slug.length >= 4) queryText = slug;
+        // 編號型網址（/news/story/7266/1234567）的路徑不是標題，搜了只會
+        // 找來無關來源掛在沒讀過的文章底下。要有夠多的文字字元才搜。
+        const wordChars = (slug.match(/[a-zA-Z\u4e00-\u9fff]/g) || []).length;
+        if (wordChars >= 12) queryText = slug;
       }
     }
   }
@@ -2385,8 +2418,11 @@ function askGemini(question, media, s, searchQuery) {
   // Google 搜尋工具附的來源不能繞過去進機器人自己的清單。
   function cleanSources(items) {
     return (items || []).filter(function (it) {
-      if (isDenylisted(it.url)) return false;
-      if (!isChinaTopic(queryText.slice(0, 500)) && isBlockedSource(it.url)) return false;
+      // Grounding 的 url 是 Google 轉址，真正的網域在 title 裡，兩個都要查。
+      const titleUrl = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test((it.title || '').trim()) ? 'https://' + it.title.trim() : '';
+      if (isDenylisted(it.url) || (titleUrl && isDenylisted(titleUrl))) return false;
+      if (!isChinaTopic(queryText.slice(0, 500)) &&
+          (isBlockedSource(it.url) || (titleUrl && isBlockedSource(titleUrl)))) return false;
       return true;
     });
   }
