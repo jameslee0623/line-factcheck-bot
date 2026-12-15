@@ -2,7 +2,8 @@
  * LINE 群組事實查核機器人 — Google Apps Script 版
  *
  * 用免費的 Gemini API 查核群組裡轉發的文章 / 說法，語氣溫和，先肯定再補充。
- * 成本 $0：平常只用 reply 回覆（回覆不計費），不主動 push。守望者出問題時才 push 通知擁有者（每月 200 則免費額度內）。
+ * 成本 $0：平常只用 reply 回覆（回覆不計費）。只有回覆失敗改推送、群組「查詢中」提示（預設關）、
+ * 守望者出問題通知擁有者時才 push（每月 200 則免費額度內）。
  *
  * === 設定 ===
  * 全部設定都存在「專案設定 > 指令碼屬性」，程式每次收到訊息都會重讀，
@@ -42,6 +43,8 @@
  *   HEALTHCHECKS_URL          — Healthchecks 的 ping 網址（healthchecks.io 免費申請）；沒設就不 ping
  *   WATCHDOG_FAILS            — 守望者連續失敗次數（機器人自己寫）
  *   WATCHDOG_LAST_OK          — 守望者上次成功檢查的時間（ISO，機器人自己寫；?setup 看它判斷排程有沒有在跑）
+ *   WATCHDOG_ALERTED_AT       — 守望者上次 push 通知的時間（機器人自己寫；同一場故障一天最多通知一次）
+ *   DARK_BG                   — 1=設定面板深色底，0=淺色底（預設 1）
  *
  * === 模型和名單每月檢查 ===
  *   每月 1 號早上 9 點跑一次 monthlyModelCheck（排程不用手動建立，
@@ -156,7 +159,15 @@ function splitList(s) {
 function jsonProp(name, dflt) {
   try {
     const raw = prop(name, '');
-    return raw ? JSON.parse(raw) : dflt;
+    if (!raw) return dflt;
+    const parsed = JSON.parse(raw);
+    // 形狀不對（手動改壞成字串/陣列/null）當成沒設：寫入默默失效、
+    // 每則訊息重抓 LINE 的迴圈就是這樣來的。
+    if (Array.isArray(dflt)) return Array.isArray(parsed) ? parsed : dflt;
+    if (dflt && typeof dflt === 'object') {
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : dflt;
+    }
+    return parsed;
   } catch (e) {
     return dflt;
   }
@@ -236,13 +247,16 @@ function setupPage() {
         // 只比對，不顯示密鑰的值。
         const tokenMatch = endpoint.match(/[?&]token=([^&]*)/);
         let endpointToken = '';
-        if (tokenMatch) { try { endpointToken = decodeURIComponent(tokenMatch[1]); } catch (e) { endpointToken = tokenMatch[1]; } }
+        // doPost 讀的是 e.parameter.token，Apps Script 會把 + 解成空白；
+        // 這裡要用同樣的解法比對，不然密鑰含 + 時這頁說正確、機器人卻全拒。
+        if (tokenMatch) { try { endpointToken = decodeURIComponent(tokenMatch[1].replace(/\+/g, ' ')); } catch (e) { endpointToken = tokenMatch[1]; } }
         const webhookToken = prop('WEBHOOK_TOKEN', '');
         if (!endpoint) {
           row('Webhook', 'bad', 'LINE 沒有設定 webhook 網址');
         } else if (data.active === false) {
           row('Webhook', 'bad', 'webhook 已停用（active 為 false）');
-        } else if (ownUrl && endpoint.indexOf(ownUrl) !== 0) {
+        } else if (ownUrl && endpoint !== ownUrl && endpoint.indexOf(ownUrl + '?') !== 0) {
+          // /exec/extra 這種網址 doPost 不會跑，只看開頭會誤報正常。
           row('Webhook', 'bad', '指到別的網址：' + endpoint.split('?')[0]);
         } else if (webhookToken && endpointToken !== webhookToken) {
           row('Webhook', 'bad', '網址裡的密鑰不對（或沒帶 ?token=），機器人會拒絕所有訊息。請把 LINE 後台的 webhook 網址改成部署網址 + ?token= + WEBHOOK_TOKEN 的值');
@@ -279,6 +293,8 @@ function setupPage() {
     var ageMin = (Date.now() - Date.parse(lastOk)) / 60000;
     if (isNaN(ageMin) || ageMin < 0) {
       row('守望者最後回報', 'warn', '回報時間看不懂：' + lastOk + failNote);
+    } else if (ageMin <= 30 && fails > 0) {
+      row('守望者最後回報', 'warn', agoText(ageMin) + '前' + failNote);
     } else if (ageMin <= 30) {
       row('守望者最後回報', 'ok', agoText(ageMin) + '前' + failNote);
     } else {
@@ -288,10 +304,24 @@ function setupPage() {
   // 6. Gemini 金鑰：用現成的 listModels 檢查，不花生成額度。
   if (!prop('GEMINI_API_KEY', '')) {
     row('Gemini 金鑰', 'bad', '未設定 GEMINI_API_KEY');
-  } else if (listModels() !== null) {
-    row('Gemini 金鑰', 'ok', '有效');
   } else {
-    row('Gemini 金鑰', 'bad', '無效或連不上（列出模型失敗）');
+    const models = listModels();
+    if (models === null) {
+      row('Gemini 金鑰', 'bad', '無效或連不上（列出模型失敗）');
+    } else {
+      // 金鑰有效不代表設定的模型還在：主要模型退役時這頁以前全綠，
+      // 回答卻默默全走備用模型。清單已經抓了，順便核對兩個模型。
+      const names = models.map(function (m) { return String(m.name || '').replace(/^models\//, ''); });
+      const s0 = settings();
+      const missing = [];
+      if (names.indexOf(s0.model) < 0) missing.push('主要模型 ' + s0.model);
+      if (names.indexOf(s0.fallback) < 0) missing.push('備用模型 ' + s0.fallback);
+      if (missing.length) {
+        row('Gemini 金鑰', 'bad', '金鑰有效，但' + missing.join('、') + '不在 Google 清單裡（可能已退役，每月檢查會換）');
+      } else {
+        row('Gemini 金鑰', 'ok', '有效（' + s0.model + ' / ' + s0.fallback + ' 都在）');
+      }
+    }
   }
   // 7. Exa 搜尋：沒設也能回答，只查有沒有設、有沒有效。測一次花一次搜尋額度。
   if (prop('EXA', '1') === '0') {
@@ -321,6 +351,16 @@ function setupPage() {
   // 9. Webhook 密鑰：只看有沒有設，絕對不顯示它的值。
   row('Webhook 密鑰', prop('WEBHOOK_TOKEN', '') ? 'ok' : 'warn',
     prop('WEBHOOK_TOKEN', '') ? '已設定' : '未設定（webhook 沒有驗證，知道網址的人能偽造呼叫）');
+  // 10. 擁有者：設錯（複製別台的、打錯、只有空白）會把真正的擁有者鎖在
+  // 設定面板外，而且其他每一列都綠。這裡只顯示有沒有設，不顯示值。
+  const ownerRaw = prop('OWNER_USER_ID', '');
+  if (!ownerRaw) {
+    row('擁有者', 'warn', '未設定（第一次在 1:1 傳送「設定」的人會成為擁有者）');
+  } else if (!ownerRaw.trim()) {
+    row('擁有者', 'bad', 'OWNER_USER_ID 只有空白——設定面板誰都進不去，請刪掉這個屬性重新認領');
+  } else {
+    row('擁有者', 'ok', '已設定（進不去設定面板的話，刪掉 OWNER_USER_ID 重新認領）');
+  }
   var okCount = 0;
   rows.forEach(function (r) { if (r.level === 'ok') okCount++; });
   var icon = { ok: '✅', warn: '⚠️', bad: '❌' };
@@ -354,11 +394,12 @@ function clampNum(name, dflt, min, max) {
   if (isNaN(n)) return dflt;
   return Math.min(max, Math.max(min, n));
 }
-// 開關解析：沒設或空值用預設，'0' 是關，其他（1/true/on）都是開。
+// 開關解析：沒設或空值用預設；0/false/off/no 是關（手動改屬性的人會這樣寫，
+// 以前 false 讀成開，意思完全相反）；其他（1/true/on）都是開。
 function toggleProp(name, dfltOn) {
-  const v = prop(name, '');
+  const v = prop(name, '').trim().toLowerCase();
   if (v === '') return dfltOn;
-  return v !== '0';
+  return !(v === '0' || v === 'false' || v === 'off' || v === 'no');
 }
 function settings() {
   // 回答字數上限會代入提示詞裡的 {ANSWER_LIMIT}（自己改過提示詞就沒有這個記號，
@@ -368,7 +409,9 @@ function settings() {
     model: prop('GEMINI_MODEL', 'gemini-3.8-flash'),
     fallback: prop('GEMINI_MODEL_FALLBACK', 'gemini-3.5-flash-lite'),
     systemPrompt: prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT).split('{ANSWER_LIMIT}').join(String(answerChars)),
-    triggers: splitList(prop('TRIGGERS', TRIGGERS_DEFAULT.join(','))),
+    // TRIGGERS 手動改成只有逗號/空白會解析成空清單，手動觸發全死；
+    // 空清單就用預設，面板那條路本來就不准存空的。
+    triggers: (function () { const t = splitList(prop('TRIGGERS', TRIGGERS_DEFAULT.join(','))); return t.length ? t : TRIGGERS_DEFAULT.slice(); })(),
     autoMinChars: clampNum('AUTO_MIN_CHARS', 200, 0, 10000),
     autoCheck: toggleProp('AUTO_CHECK', true),
     maxReplyChars: clampNum('MAX_REPLY_CHARS', 5000, 100, 5000),
@@ -384,7 +427,7 @@ function settings() {
     video: toggleProp('VIDEO', true),
     exa: toggleProp('EXA', true) && prop('EXA_API_KEY', '') !== '',
     exaKey: prop('EXA_API_KEY', '') !== '',
-    // 開關一律「不是 0 就是開」：手動寫 true/on 也算開，不會默默變關。
+    // 開關解析見 toggleProp：手動寫 true/on 算開，false/off 算關。
     showChecking: toggleProp('SHOW_CHECKING', false),
     dark: toggleProp('DARK_BG', true),
     listsUpdated: prop('LISTS_UPDATED', ''),
@@ -458,7 +501,10 @@ function learnGroupAndMember(src) {
   // 超過 Script Properties 單一值 9KB 上限時 setProp 會丟例外。
   // 丟例外就記 log 跳過這次學習，訊息照常處理。
   try {
-    const names = jsonProp('GROUP_NAMES', {});
+    let names = jsonProp('GROUP_NAMES', {});
+    // 形狀不對（手動改壞成字串/陣列）時寫入會默默失效、每則訊息都重抓；
+    // 當成空的重新學，寫回去就修好了。
+    if (!names || typeof names !== 'object' || Array.isArray(names)) names = {};
     if (!names[src.groupId]) {
       const g = lineGet('group/' + encodeURIComponent(src.groupId) + '/summary', token);
       if (g && g.groupName) {
@@ -470,7 +516,8 @@ function learnGroupAndMember(src) {
     }
     if (src.userId) {
       const key = 'GROUP_MEMBERS_' + src.groupId;
-      const members = jsonProp(key, {});
+      let members = jsonProp(key, {});
+      if (!members || typeof members !== 'object' || Array.isArray(members)) members = {};
       if (!members[src.userId]) {
         const m = lineGet('group/' + encodeURIComponent(src.groupId) + '/member/' + encodeURIComponent(src.userId), token);
         if (m && m.displayName) {
@@ -515,7 +562,16 @@ function isAllowed(groupId, userId) {
 
 function setAllowed(groupId, userId, on) {
   let map = allowMap(groupId);
-  if (!map) {
+  // 名單損壞時 allowMap 回 {}（全部關），跟「還沒建立」分不出來；
+  // 擁有者手動修的時候要跟第一次建立一樣先把已知成員設為開，
+  // 不然他開一個人、其他人默默全關。損壞判斷跟 allowMap 一致。
+  const rawAllow = prop('ALLOW_' + groupId, '');
+  let corrupt = false;
+  if (rawAllow) {
+    try { const p = JSON.parse(rawAllow); corrupt = !p || typeof p !== 'object' || Array.isArray(p); }
+    catch (e) { corrupt = true; }
+  }
+  if (!map || corrupt) {
     // 第一次建立名單：先把已知的成員全部設為開，再改這一個。
     map = {};
     const members = jsonProp('GROUP_MEMBERS_' + groupId, {});

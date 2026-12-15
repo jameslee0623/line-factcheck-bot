@@ -3458,8 +3458,9 @@ t('252. ?setup with all keys set shows ok everywhere and leaks no key values', (
   e.triggers.push({ getHandlerFunction: () => 'watchdogCheck' });
   e.triggers.push({ getHandlerFunction: () => 'monthlyModelCheck' });
   e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
+  e.props.set('OWNER_USER_ID', 'Uowner');
   const html = setupHtml(e);
-  assert(html.indexOf('9 / 9 項正常') !== -1, 'all 9 ok: ' + html.slice(0, 400));
+  assert(html.indexOf('10 / 10 項正常') !== -1, 'all 10 ok: ' + html.slice(0, 400));
   ['SECRET_LINE_XYZ', 'SECRET_GEMINI_XYZ', 'SECRET_EXA_XYZ', 'SECRET_HOOK_XYZ'].forEach(function (v) {
     assert(html.indexOf(v) === -1, 'key must not leak: ' + v);
   });
@@ -3993,6 +3994,63 @@ t('300. re-audit: toggle flips by displayed state, empty value uses default', ()
   eq(e.props.get('DARK_BG'), '0', 'true (shown on) flips to off in one tap');
   e.props.set('SHOW_CHECKING', '');
   eq(e.sb.settings().showChecking, false, 'empty SHOW_CHECKING is off (default)');
+});
+
+t('301. round2: toggle false/off/0-with-space read as off', () => {
+  const e = fresh();
+  e.props.set('AUTO_CHECK', 'false');
+  eq(e.sb.settings().autoCheck, false, 'false is off');
+  e.props.set('AUTO_CHECK', 'off');
+  eq(e.sb.settings().autoCheck, false, 'off is off');
+  e.props.set('SHOW_CHECKING', '0 ');
+  eq(e.sb.settings().showChecking, false, '0 with space is off');
+  e.props.set('SHOW_CHECKING', 'on');
+  eq(e.sb.settings().showChecking, true, 'on is on');
+});
+
+t('302. round2: ?setup webhook token with + compares like doPost', () => {
+  const e = fresh();
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 'tok');
+  e.props.set('WEBHOOK_TOKEN', 'ab+cd');
+  // LINE console holds the raw +; Apps Script e.parameter decodes it to a
+  // space, so doPost would reject — ?setup must say so, not 密鑰正確.
+  e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=ab+cd', active: true };
+  let html = setupHtml(e);
+  assert(html.indexOf('密鑰不對') !== -1, 'plus token flagged: ' + html.slice(0, 200));
+  e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=ab%2Bcd', active: true };
+  html = setupHtml(e);
+  assert(html.indexOf('密鑰正確') !== -1, 'encoded plus token ok');
+  e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec/extra?token=ab%2Bcd', active: true };
+  html = setupHtml(e);
+  assert(html.indexOf('指到別的網址') !== -1, 'exec/extra flagged');
+});
+
+t('303. round2: ?setup owner row and model presence', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('GEMINI_MODEL', 'gemini-9.9-flash');
+  let html = setupHtml(e);
+  assert(html.indexOf('不在 Google 清單裡') !== -1, 'retired primary flagged');
+  assert(html.indexOf('未設定（第一次') !== -1, 'owner unset shown');
+  e.props.set('OWNER_USER_ID', ' ');
+  html = setupHtml(e);
+  assert(html.indexOf('只有空白') !== -1, 'whitespace owner flagged');
+});
+
+t('304. round2: TRIGGERS commas-only falls back to defaults', () => {
+  const e = fresh();
+  e.props.set('TRIGGERS', ', ,');
+  assert(e.sb.settings().triggers.length > 0, 'defaults restored');
+});
+
+t('305. round2: corrupt allow-list re-seeds known members on fix', () => {
+  const e = fresh();
+  e.props.set('GROUP_MEMBERS_G1', JSON.stringify({ Ua: 'A', Ub: 'B' }));
+  e.props.set('ALLOW_G1', 'not-json');
+  e.sb.setAllowed('G1', 'Ua', false);
+  const map = JSON.parse(e.props.get('ALLOW_G1'));
+  eq(map.Ub, true, 'other known member re-seeded on');
+  assert(!map.Ua, 'toggled member off');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
