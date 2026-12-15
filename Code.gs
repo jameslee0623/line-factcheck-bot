@@ -1357,16 +1357,11 @@ function handleEventInner(ev) {
       // 使用者回覆時打的問題要一起送去查核，不能丟掉只查被回覆的內容：
       // 「查 這張圖說的藥真的有效嗎」問的是藥，不是泛泛查核整張圖。
       // @ 機器人的那段字要拿掉，只留使用者自己打的話。
-      let userWords = text;
-      const mentionees = (msg.mention && msg.mention.mentionees) || [];
-      mentionees.filter(function (m) { return m.isSelf; })
-        .sort(function (a, b) { return b.index - a.index; })
-        .forEach(function (m) { userWords = userWords.slice(0, m.index) + userWords.slice(m.index + m.length); });
-      userWords = stripTrigger(userWords.trim(), s.triggers);
+      let userWords = stripTrigger(stripSelfMention(msg, text).trim(), s.triggers);
       if (target.type === 'image') {
         const img = downloadLineImage(target.id);
         if (!img.ok) {
-          replyLine(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s);
+          replyOrPush(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s, isGroup ? groupId : src.userId);
           return;
         }
         const imgQ = userWords ? '請查核這張圖片裡的內容。使用者問：' + userWords : '請查核這張圖片裡的內容。';
@@ -1384,18 +1379,21 @@ function handleEventInner(ev) {
       if (userWords) q = q + '\n\n使用者問：' + userWords;
       const qLe = linkEnrichment(firstUrl(target.text), s, target.text);
       if (qLe.failed) {
-        replyLine(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s);
+        // 抓取可能花了幾十秒才失敗，replyToken 可能已過期，要有推送退路。
+        replyOrPush(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s, isGroup ? groupId : src.userId);
         return;
       }
       if (qLe.extra) q = q + qLe.extra;
-      const answer = askGemini(q, '', s, qLe.searchText || target.text);
+      // 搜尋也要帶使用者的問題：只搜被回覆的謠言，問的重點可能搜不到。
+      const qSearch = (userWords ? userWords + ' ' : '') + (qLe.searchText || target.text);
+      const answer = askGemini(q, '', s, qSearch);
       if (answer) replyOrPush(token, answer, s, isGroup ? groupId : src.userId);
       return;
     }
 
     if (!shouldAnswer(msg, text, isGroup, s, src)) return;
 
-    const question = stripTrigger(text, s.triggers);
+    const question = stripTrigger(stripSelfMention(msg, text).trim(), s.triggers);
     if (!question || /^(help|說明|用法|hi|hello|你好)$/i.test(question)) {
       replyLine(token, USAGE, s);
       return;
@@ -1414,15 +1412,15 @@ function handleEventInner(ev) {
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const le = linkEnrichment(linkUrl, s, question);
     if (le.failed) {
-      replyLine(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s);
+      replyOrPush(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s, isGroup ? groupId : src.userId);
       return;
     }
     if (le.extra) q = q + le.extra;
     if (le.searchText) searchText = le.searchText;
 
-    // 連結讀完後還要等 Gemini 回答（有搜尋、可能重試），把提示再叫一次，
-    // 免得 1:1 的讀取動畫或群組的「查詢中」在連結讀取時就消失。
-    showChecking(isGroup ? groupId : src.userId, isGroup, s);
+    // 連結讀完後還要等 Gemini 回答，把 1:1 讀取動畫再叫一次免得消失。
+    // 群組不重推：「查詢中」推播按成員數計額度，推第二次買不到任何東西。
+    if (!isGroup) showChecking(src.userId, false, s);
     const answer = askGemini(q, '', s, searchText);
     if (!answer) return; // 保險用，現在每條路都會回訊息，不應該是 null
     // 不管多慢都試著回（replyToken 建議 1 分鐘內用，超過不保證成功）；
@@ -1433,7 +1431,8 @@ function handleEventInner(ev) {
 
   if (msg.type === 'image') {
     // 有字圖片：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
-    if (!s.image) return;
+    // 1:1 關著要明講，家人傳圖進來不能只收到沉默；群組自動路徑保持安靜。
+    if (!s.image) { if (!isGroup) replyLine(token, '圖片查核目前是關的（擁有者可以在設定面板打開）。', s); return; }
     if (isGroup && !isAllowed(groupId, src.userId)) return;
     if (isGroup && !s.autoCheck) return; // 主動監控關掉時，群組圖片只接受手動觸發（回覆指定查核）
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
@@ -1449,7 +1448,7 @@ function handleEventInner(ev) {
 
   if (msg.type === 'video') {
     // 影片檔案：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
-    if (!s.video) return;
+    if (!s.video) { if (!isGroup) replyLine(token, '影片查核目前是關的（擁有者可以在設定面板打開）。', s); return; }
     if (isGroup && !isAllowed(groupId, src.userId)) return;
     if (isGroup && !s.autoCheck) return; // 主動監控關掉時，群組影片只接受手動觸發（回覆指定查核）
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
@@ -1457,7 +1456,21 @@ function handleEventInner(ev) {
     return;
   }
 
-  // 貼圖、檔案等不處理
+  // 貼圖、語音、檔案等：群組安靜；1:1 明講不支援，不要讓人對著沉默猜。
+  if (!isGroup && (msg.type === 'audio' || msg.type === 'file' || msg.type === 'location')) {
+    replyLine(token, '這種訊息我還沒辦法查核。請傳文字、連結、圖片或影片檔案給我。', s);
+  }
+}
+
+// 把 @ 機器人的那段字拿掉，只留使用者自己打的話。
+// 直接 @ 查核和回覆指定查核都要用：不拿掉的話機器人的名字會進問題和搜尋。
+function stripSelfMention(msg, text) {
+  let out = text || '';
+  const mentionees = (msg.mention && msg.mention.mentionees) || [];
+  mentionees.filter(function (m) { return m.isSelf; })
+    .sort(function (a, b) { return b.index - a.index; })
+    .forEach(function (m) { out = out.slice(0, m.index) + out.slice(m.index + m.length); });
+  return out;
 }
 
 function isMentioned(msg) {
@@ -1560,6 +1573,13 @@ function handlePanelText(token, text, userId, s) {
     clearPanelState(userId);
     return false;
   }
+  // 像問題的文字（問號結尾、帶連結）也是想查核，不是設定值：
+  // 按了更改按鈕被打斷、10 分鐘內回來問問題，不能把問題存成提示詞/觸發詞。
+  // 代價：提示詞不能用問號結尾一次存完——不破壞設定比較重要。
+  if (/[？?]$/.test(text.trim()) || firstUrl(text)) {
+    clearPanelState(userId);
+    return false;
+  }
 
   if (st.step === 'await_prompt') {
     try {
@@ -1591,6 +1611,11 @@ function handlePanelText(token, text, userId, s) {
   }
   if (st.step === 'await_triggers') {
     const list = splitList(text.replace(/，/g, ','));
+    // 觸發詞是短詞：整句話（太長、帶句號）不是觸發詞表，是問題被誤吃。
+    if (list.some(function (x) { return x.length > 30 || /[。！]/.test(x); })) {
+      clearPanelState(userId);
+      return false;
+    }
     if (!list.length) {
       replyLine(token, '請傳送觸發詞，用逗號分開，例如：查,?fact,幫我查，或傳送「取消」離開。', s);
       return true;

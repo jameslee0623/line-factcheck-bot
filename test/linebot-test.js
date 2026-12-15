@@ -1913,7 +1913,7 @@ t('135. video answer falls back to push when the reply fails', () => {
   assert(e.pushes[0].messages[0].text.indexOf('查核答案') !== -1, 'push carries the answer');
 });
 
-t('136. VIDEO toggle flips the property, video off means silence', () => {
+t('136. VIDEO toggle flips the property, video off explains in 1:1', () => {
   const e = fresh();
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
@@ -1923,7 +1923,8 @@ t('136. VIDEO toggle flips the property, video off means silence', () => {
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
   assert(dump.indexOf('影片檔案') !== -1, 'panel shows the video row');
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
-  eq(e.replies.length, 1, 'only the panel re-show reply, no video answer');
+  eq(e.replies.length, 2, 'panel re-show plus switch-off explanation, no video answer');
+  assert(JSON.stringify(e.replies[1]).indexOf('影片查核目前是關的') !== -1, 'explanation sent');
   e.cache.delete('pb:Uowner:panel:toggle:VIDEO'); // 模擬 10 秒去重過期，再點一次
   e.sb.handleEvent(postEv({ data: 'panel:toggle:VIDEO' }));
   eq(e.props.get('VIDEO'), '1', 'flipped back on');
@@ -2331,10 +2332,9 @@ t('162. group check with the switch on: pushes 查詢中, no loading', () => {
   e.sb.handleEvent(groupEv({ text: '?fact 每天吃雞蛋會讓膽固醇過高嗎' }));
   eq(e.replies.length, 1, 'answered');
   eq(e.loading.length, 0, 'loading does not work in groups');
-  eq(e.pushes.length, 2, 'push shown, then re-shown before Gemini');
+  eq(e.pushes.length, 1, 'group checking pushed once, not twice (quota per member)');
   eq(e.pushes[0].to, 'C1', 'pushed to the group');
   eq(e.pushes[0].messages[0].text, '查詢中... 請稍候', 'push says checking');
-  eq(e.pushes[1].messages[0].text, '查詢中... 請稍候', 're-show says checking too');
 });
 
 t('163. panel toggle flips the group checking switch', () => {
@@ -4099,6 +4099,30 @@ t('310. round2: china topic regex and tier exclusions', () => {
   eq(e.sb.sourceTier('https://foo.ac.cn/x'), 3, 'ac.cn not tier 1');
   eq(e.sb.sourceTier('https://foo.ac.uk/x'), 1, 'ac.uk tier 1');
   eq(e.sb.isBlockedSource('https://www.wenweipo.com/a'), true, 'wenweipo blocked');
+});
+
+t('311. round2: direct @mention name stripped from question and search', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('EXA_API_KEY', 'x');
+  const text = '@查核小幫手 每天吃大蒜可以治百病嗎';
+  e.sb.handleEvent(groupEv({ text: text, mention: { mentionees: [{ isSelf: true, index: 0, length: 6 }] } }));
+  const q = geminiQuestion(e, geminiCalls(e).length - 1);
+  assert(q.indexOf('@查核小幫手') === -1, 'bot name not in question: ' + q);
+  const exa = exaCalls(e);
+  if (exa.length) assert(JSON.parse(exa[0].opts.payload).query.indexOf('@查核小幫手') === -1, 'bot name not in search');
+});
+
+t('312. round2: panel await state does not eat a plain question', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:prompt' }));
+  e.sb.handleEvent(msgEv({ text: '台積電會倒嗎？' }));
+  assert(!e.props.get('SYSTEM_PROMPT'), 'question not saved as prompt');
+  assert(e.replies.length >= 2, 'question answered instead');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
