@@ -2844,6 +2844,7 @@ t('203. trigger word while awaiting a prompt cancels the wait and checks normall
 t('204. double-tap on a toggle within 10s flips only once', () => {
   const e = fresh();
   e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('EXA_API_KEY', 'exa-key');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.sb.handleEvent(postEv({ data: 'panel:toggle:EXA' }));
@@ -3922,6 +3923,35 @@ t('293. one malformed Exa result does not discard the rest', () => {
   const q = geminiQuestion(e, 0);
   assert(q.indexOf('衛福部表示沒有證據') !== -1, 'good result kept');
   assert(q.indexOf('empty.example.com') === -1, 'url-only result dropped');
+});
+
+t('294. long rumor with a video link still auto-checks', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  const rumor = '聽說吃大蒜可以治百病，台灣某公司已經證實了這個說法，而且政府都承認了，快點轉發給大家知道，真的不要不相信，這是長輩群組裡面大家都在傳的消息，很多人都已經試過了，說效果非常好，一定要看完再轉發，千萬不要錯過這個重要的健康資訊。影片在這裡 https://www.facebook.com/watch/?v=123456 大家自己看，看完就知道是真的了，千萬不要錯過，趕快分享給家人朋友，讓大家都知道這個重要的消息，真的很有用。';
+  assert(rumor.length >= 200, 'rumor long enough: ' + rumor.length);
+  e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm1', type: 'text', text: rumor } }));
+  eq(geminiCalls(e).length, 1, 'long text checked despite video link');
+});
+
+t('295. short typed claim still searches Exa', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('EXA_API_KEY', 'exa-key');
+  e.sb.handleEvent(msgEv({ text: '查 疫苗有毒嗎' }));
+  eq(exaCalls(e).length, 1, 'short claim searched');
+});
+
+t('296. Exa toggle without key explains instead of flipping', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:EXA' }));
+  eq(e.props.has('EXA'), false, 'toggle not flipped without key');
+  assert(replyTexts(e).some(t => t.indexOf('EXA_API_KEY') !== -1), 'explains missing key');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

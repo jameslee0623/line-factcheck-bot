@@ -1378,11 +1378,14 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   // 群組自動查核：先看這個人在不在名單
   const groupId = src.type === 'group' ? src.groupId : (src.type === 'room' ? src.roomId : '');
   if (!isAllowed(groupId, src.userId)) return false;
-  // 影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
+  // 長文字先看字數：轉發的長謠言就算裡面夾了一個影片連結，也要自動查核
+  // （查文字本身，影片內容讀不到會在問題裡明講）。以前只看第一個網址，
+  // 一個 Facebook 影片連結就能讓整段長謠言不查。
+  if (text.length >= s.autoMinChars) return true;
+  // 短訊息：有連結才查；影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
   const url = firstUrl(text);
   if (url) return !isVideoUrl(url) || isYouTubeUrl(url);
-  // 純文字：超過字數下限才自動查核（日常短訊不查，轉發的長謠言才查）
-  return text.length >= s.autoMinChars;
+  return false;
 }
 
 // 只去掉開頭一個觸發詞，而且是最長的那個：觸發詞表裡「查」在「查一下」前面，
@@ -1519,6 +1522,12 @@ function handlePostback(ev) {
   }
   if (p[1] === 'toggle') {
     const key = p[2];
+    // 沒設 Exa 金鑰時按切換只會默默把開關翻掉，畫面還是一樣顯示關，
+    // 之後補了金鑰搜尋還是關的。直接說明，不要翻。
+    if (key === 'EXA' && !s.exaKey) {
+      replyLine(token, '還沒設定 EXA_API_KEY，所以即時搜尋不能用。設定好金鑰後這裡就能切換。', s);
+      return;
+    }
     if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO' && key !== 'SHOW_CHECKING' && key !== 'AUTO_CHECK' && key !== 'SHOW_SOURCES') return;
     const dflt = key === 'SHOW_CHECKING' ? '0' : '1';
     setProp(key, prop(key, dflt) === '1' ? '0' : '1');
@@ -1677,7 +1686,7 @@ function panelFlex(s) {
       flexRow('主動監控', s.autoCheck ? '開' : '關', flexBtn('切換', 'panel:toggle:AUTO_CHECK'), s.dark),
       flexRow('字數下限', s.autoMinChars + ' 字', flexBtn('更改', 'panel:num:AUTO_MIN_CHARS'), s.dark),
       flexRow('連結內文抓取', s.fetchLinkText ? '開' : '關', flexBtn('切換', 'panel:toggle:FETCH_LINK_TEXT'), s.dark),
-      flexRow('即時搜尋 (Exa)', s.exa ? '開' : '關', flexBtn('切換', 'panel:toggle:EXA'), s.dark),
+      flexRow('即時搜尋 (Exa)', s.exaKey ? (s.exa ? '開' : '關') : '未設金鑰', flexBtn('切換', 'panel:toggle:EXA'), s.dark),
       flexRow('資料來源清單', s.showSources ? '開' : '關', flexBtn('切換', 'panel:toggle:SHOW_SOURCES'), s.dark),
       flexRow('有字圖片', s.image ? '開' : '關', flexBtn('切換', 'panel:toggle:IMAGE'), s.dark),
       flexRow('影片檔案', s.video ? '開' : '關', flexBtn('切換', 'panel:toggle:VIDEO'), s.dark),
@@ -2163,7 +2172,9 @@ function askGemini(question, media, s, searchQuery) {
   }
   // 超過上限不直接切掉（會丟掉後面的重點），先請備用模型濃縮成摘要再搜。
   if (queryText.length > (s.maxSearchQueryChars || SEARCH_QUERY_MAX_CHARS)) queryText = summarizeForSearch(queryText, s);
-  if (queryText.length >= 10) {
+  // 搜尋下限：圖片/影片讀出的碎片文字太短不搜（搜了也是雜訊）；
+  // 人打的短主張（「疫苗有毒嗎」5 個字）是真的問題，要搜。
+  if (queryText.length >= (media ? 10 : 4)) {
     searchItems = exaSearch(queryText, s);
     // 沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
     // 訊息裡的連結本身不受影響——那是要查核的對象，不是來源。
