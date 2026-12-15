@@ -612,7 +612,13 @@ function fetchLinkText(url) {
     }
     // 內容大小設上限：超大頁面整份送去濃縮會吃光備用模型額度還可能逾時。
     // 10 萬字大約是 50 頁文章，摘要看得到全文重點；再長的尾巴捨棄。
-    let html = res.getContentText().slice(0, 500000);
+    // 編碼：標頭有寫 charset 就照它解；沒寫又解出一堆替代字元（�）時，
+    // 多半是只在 meta 宣告 Big5 的舊台灣網站，改用 Big5 再解一次。
+    const charsetMatch = ctype.match(/charset=([a-z0-9-]+)/);
+    let html = (charsetMatch ? res.getContentText(charsetMatch[1]) : res.getContentText()).slice(0, 500000);
+    if (!charsetMatch && (html.match(/\uFFFD/g) || []).length > 20) {
+      try { html = res.getContentText('Big5').slice(0, 500000); } catch (e) { /* 解不了就用原本的 */ }
+    }
     html = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ');
     let text = html.replace(/<[^>]+>/g, ' ')
       .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
@@ -666,7 +672,8 @@ function fetchYouTubeTranscript(url) {
   const track = pickCaptionTrack(tracks);
   if (!track) return { transcript: '', title: title, description: desc };
   try {
-    const cap = UrlFetchApp.fetch(track.baseUrl + '&fmt=json3', { muteHttpExceptions: true });
+    const capUrl = track.baseUrl + (track.baseUrl.indexOf('?') === -1 ? '?fmt=json3' : '&fmt=json3');
+    const cap = UrlFetchApp.fetch(capUrl, { muteHttpExceptions: true });
     if (cap.getResponseCode() !== 200) {
       console.log('YouTube 字幕下載失敗，狀態碼：' + cap.getResponseCode());
       // 字幕軌明明有，檔案卻下載不到：狀態是「讀不到」，不是「沒有字幕」。
@@ -677,7 +684,9 @@ function fetchYouTubeTranscript(url) {
     (capJson.events || []).forEach(function (ev) {
       (ev.segs || []).forEach(function (seg) { if (seg.utf8) parts.push(seg.utf8); });
     });
-    const text = parts.join('').replace(/\s+/g, ' ').trim();
+    // 字幕跟文章內文一樣設上限：幾小時的影片字幕幾十萬字，整份送去濃縮
+    // 會爆備用模型 context，失敗後只剩開頭 500 字、尾巴全丟。
+    const text = parts.join('').replace(/\s+/g, ' ').trim().slice(0, 100000);
     return { transcript: text, title: title, description: desc };
   } catch (err) {
     console.log('YouTube 字幕下載失敗: ' + err);
@@ -688,6 +697,10 @@ function fetchYouTubeTranscript(url) {
 // 選字幕軌：中文優先，再英文，最後第一條。自動字幕的 kind 是 'asr'。
 function pickCaptionTrack(tracks) {
   if (!tracks || !tracks.length) return null;
+  // 壞掉的軌（null、沒有 baseUrl）先濾掉：一筆壞資料不能讓整個查核死掉，
+  // 本來有標題+簡介的退路可用。
+  tracks = tracks.filter(function (t) { return t && t.baseUrl; });
+  if (!tracks.length) return null;
   const zh = tracks.filter(function (t) { return /^(zh|cmn|yue)/i.test(t.languageCode || ''); });
   if (zh.length) return zh[0];
   const en = tracks.filter(function (t) { return (t.languageCode || '').toLowerCase().indexOf('en') === 0; });
@@ -737,8 +750,15 @@ function linkEnrichment(url, s, messageText) {
   }
   // 非 YouTube 影片連結：內容下載不到，只查核使用者打的文字，不要讓模型猜影片內容。
   if (isVideoUrl(url)) return { extra: '\n\n（這個平台的影片內容讀取不到，只能查核上面打的文字，不要猜影片說了什麼。）', searchText: '' };
-  if (!s.fetchLinkText) return { extra: '', searchText: '' };
-  const page = fetchLinkText(url);
+  if (!s.fetchLinkText) {
+    // 開關關掉也要跟模型講，不然它只看網址就猜文章內容。
+    return { extra: '\n\n（連結內文抓取已關閉：沒有文章內容，請不要猜文章寫了什麼，只能根據搜尋結果和上面打的文字判斷。）', searchText: '' };
+  }
+  let page = fetchLinkText(url);
+  // 登入牆/同意頁（Facebook、Instagram 貼文常回 200 的登入頁）：抓到的
+  // 不是文章，是「請登入」樣板，拿去當內文只會得到自信的錯誤查核。
+  // 短文 + 登入字眼就當讀取失敗，走下面的警告路。
+  if (page && page.length < 800 && /(log ?in|sign ?in|登入|註冊帳號|cookie)/i.test(page)) page = '';
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
@@ -782,7 +802,7 @@ function sourceTier(url) {
   // 不然 fake.ac.evil.com 這種假網域也會被標成官方來源。
   if (host.slice(-4) === '.gov' || host.slice(-7) === '.gov.tw' ||
       host.slice(-4) === '.edu' || host.slice(-7) === '.edu.tw' ||
-      /\.ac\.[a-z]{2}$/.test(host)) return 1;
+      /\.ac\.(?!cn$|ir$)[a-z]{2}$/.test(host)) return 1; // .ac.cn/.ac.ir 不算權威，跟 .cn 立場一致
   return 3;
 }
 function tierLabel(tier) {
@@ -795,9 +815,9 @@ function tierLabel(tier) {
 // 訊息沒提到中國時，不用 .cn 來源：它們受中國政府管制，不是獨立查核的好來源。
 // 但 .cn 規則抓不到 .com 的官媒，所以新華社、央視、中新社、環球網要另外列。
 // 訊息提到中國時才用 .cn 來源——那時它們才是第一手資料。
-const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com'];
+const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com']; // 後兩個是香港官媒文匯報/大公報，不是 .cn，.cn 規則抓不到
 function isChinaTopic(text) {
-  return /中國|大陸|中共|兩岸|香港|澳門|北京|上海/.test(text || '');
+  return /中國|大陸(?!冷氣)|中共|兩岸|香港|澳門|北京|上海/.test(text || ''); // 大陸冷氣團是天氣，不是中國話題
 }
 function isBlockedSource(url) {
   const host = hostOf(url);
@@ -883,8 +903,18 @@ function updateCredibilityLists() {
   // 網域正規化：www. 開頭的存進去永遠比對不到（hostOf 會把 www. 拿掉）；
   // 共用主機的母網域（pixnet.net 這種）存進去會把底下所有網站都擋掉。
   function addDomain(d) {
-    d = String(d || '').toLowerCase().replace(/^www\./, '');
-    if (!d || d === 'pixnet.net' || d === 'blog.fc2.com' || d === 'wordpress.com') return;
+    d = String(d || '').toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+    // 形狀驗證：含 ; , : / 空白的條目會弄壞壓縮格式（整組網域默默消失）
+    // 或永遠比對不到。不是合法網域形狀就丟掉。
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) return;
+    // 公共後綴和共用主機母網域不能存：存了 gov.tw 會把所有政府網站擋掉，
+    // 存了 blogspot.com 會擋掉上面所有部落格。比對是往上走的，母網域
+    // 一進名單，底下全部中獎。
+    if (d === 'pixnet.net' || d === 'blog.fc2.com' || d === 'wordpress.com' ||
+        d === 'blogspot.com' || d === 'github.io' || d === 'tumblr.com') return;
+    const labels = d.split('.');
+    if (labels.length === 2 && labels[1].length === 2 &&
+        /^(gov|com|org|net|edu|ac|co|ne|or|ad|id|mil|info)$/.test(labels[0])) return;
     found[d] = true;
   }
   try {
@@ -1032,8 +1062,11 @@ function exaSearch(query, s) {
     // 只有網址、沒有標題也沒有內文的結果不算證據，一起丟掉。
     const rawResults = Array.isArray(data.results) ? data.results : [];
     const results = [];
+    const seenUrls = {};
     rawResults.forEach(function (r) {
-      if (!r || typeof r !== 'object' || !r.url) return;
+      if (!r || typeof r !== 'object' || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) return;
+      if (seenUrls[r.url]) return; // 同一個網址出現兩次只算一則，不然佔兩個來源名額
+      seenUrls[r.url] = true;
       // 優先用 highlights（問句相關的段落），沒有才用整頁文字開頭。
       const highlights = Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '');
@@ -1060,7 +1093,7 @@ function firstUrl(text) {
   let url = m[0];
   // 中文括號和引號不會出現在真正的網址裡：連結後面直接接著「」很扯」這種字時，
   // 在第一個括號/引號處切斷，不然整串中文會被當成網址的一部分。
-  const cut = url.search(/[」】》〉]/);
+  const cut = url.search(/[」】》〉』」【〔]/);
   if (cut !== -1) url = url.slice(0, cut);
   let prev = '';
   while (url !== prev) {
@@ -1083,8 +1116,11 @@ function urlPath(url) {
 function isVideoUrl(url) {
   const host = hostOf(url);
   if (!host) return false;
-  if (hostMatches(host, 'youtu.be') || hostMatches(host, 'vimeo.com') || hostMatches(host, 'tiktok.com')) return true;
+  if (hostMatches(host, 'youtu.be')) return true;
   const path = urlPath(url);
+  // TikTok/Vimeo 看路徑：個人頁、關於頁不是影片，不能整個主機都擋。
+  if (hostMatches(host, 'tiktok.com')) return path.indexOf('/video/') !== -1 || /^\/@[^/]+\/video\//.test(path);
+  if (hostMatches(host, 'vimeo.com')) return /^\/\d+/.test(path);
   if (hostMatches(host, 'youtube.com')) return /^\/(watch|shorts|embed|live|v)(\/|$|\?)/.test(path);
   if (hostMatches(host, 'facebook.com')) return path.indexOf('/watch') === 0;
   if (hostMatches(host, 'instagram.com')) return path.indexOf('/reel') === 0;
@@ -1105,11 +1141,12 @@ function youtubeVideoId(url) {
   const host = hostOf(url);
   const u = url || '';
   if (hostMatches(host, 'youtu.be')) {
-    const m = urlPath(u).match(/^\/([A-Za-z0-9_-]{11})/);
+    const m = urlPath(u).match(/^\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
     return m ? m[1] : '';
   }
   if (!hostMatches(host, 'youtube.com')) return '';
-  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})/) || urlPath(u).match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})/);
+  // 第 12 個字還是 ID 字元就不是合法 ID（12 字以上截成 11 字會查到別支影片）。
+  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/) || urlPath(u).match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
   return m ? m[1] : '';
 }
 

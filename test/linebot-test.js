@@ -2004,7 +2004,7 @@ t('142. Chinese caption track is preferred over English', () => {
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
-  assert(e.calls.some(c => c.url === 'https://example.com/cap-zh&fmt=json3'), 'zh track fetched: ' + e.calls.map(c => c.url).join(' / '));
+  assert(e.calls.some(c => c.url === 'https://example.com/cap-zh?fmt=json3'), 'zh track fetched: ' + e.calls.map(c => c.url).join(' / '));
   assert(!e.calls.some(c => c.url.indexOf('cap-en') !== -1), 'en track not fetched');
 });
 
@@ -4051,6 +4051,54 @@ t('305. round2: corrupt allow-list re-seeds known members on fix', () => {
   const map = JSON.parse(e.props.get('ALLOW_G1'));
   eq(map.Ub, true, 'other known member re-seeded on');
   assert(!map.Ua, 'toggled member off');
+});
+
+t('306. round2: denylist rejects public suffixes and malformed domains', () => {
+  const e = fresh();
+  e.state.cred1 = { 'gov.tw': { s: 0.1 }, 'com.tw': { s: 0.1 }, 'bad;domain.com': { s: 0.1 },
+    'evil-farm.com': { s: 0.1 }, 'blogspot.com': { s: 0.1 } };
+  e.state.ublocklist = '*://*.spam-site.com/*\n';
+  e.state.terminator = 'farm-one.com\n';
+  e.sb.updateCredibilityLists();
+  eq(e.sb.isDenylisted('https://www.mohw.gov.tw/news'), false, 'gov.tw suffix not stored');
+  eq(e.sb.isDenylisted('https://evil-farm.com/x'), true, 'real farm stored');
+  eq(e.sb.isDenylisted('https://spam-site.com/x'), true, 'ublocklist entry stored');
+  eq(e.sb.isDenylisted('https://someblog.blogspot.com/x'), false, 'blogspot parent not stored');
+});
+
+t('307. round2: pickCaptionTrack survives null tracks', () => {
+  const e = fresh();
+  eq(e.sb.pickCaptionTrack([null, undefined, {}]), null, 'all bad tracks -> null');
+  const good = { baseUrl: 'https://example.com/cap?x=1', languageCode: 'en' };
+  eq(e.sb.pickCaptionTrack([null, good]), good, 'good track picked past null');
+});
+
+t('308. round2: login-wall page treated as fetch failure', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.state.linkHtml = '<html><body>Log in to Facebook. Sign in or create an account.</body></html>';
+  const le = e.sb.linkEnrichment('https://www.facebook.com/somepost', e.sb.settings(), 'https://www.facebook.com/somepost 這是真的嗎');
+  assert(le.extra.indexOf('讀取失敗') !== -1, 'login wall warned: ' + le.extra);
+  eq(le.searchText, '', 'login wall not searched');
+});
+
+t('309. round2: isVideoUrl path-based for tiktok/vimeo, ID boundary', () => {
+  const e = fresh();
+  eq(e.sb.isVideoUrl('https://www.tiktok.com/@someuser'), false, 'tiktok profile not video');
+  eq(e.sb.isVideoUrl('https://www.tiktok.com/@someuser/video/123'), true, 'tiktok video');
+  eq(e.sb.isVideoUrl('https://vimeo.com/about'), false, 'vimeo about not video');
+  eq(e.sb.isVideoUrl('https://vimeo.com/123456'), true, 'vimeo video');
+  eq(e.sb.youtubeVideoId('https://www.youtube.com/watch?v=ABCDEFGHIJKL'), '', '12-char id rejected');
+  eq(e.sb.youtubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ', '11-char id ok');
+});
+
+t('310. round2: china topic regex and tier exclusions', () => {
+  const e = fresh();
+  eq(e.sb.isChinaTopic('大陸冷氣團南下，明天變冷'), false, 'cold air mass is weather');
+  eq(e.sb.isChinaTopic('中國大陸的政策'), true, 'china topic');
+  eq(e.sb.sourceTier('https://foo.ac.cn/x'), 3, 'ac.cn not tier 1');
+  eq(e.sb.sourceTier('https://foo.ac.uk/x'), 1, 'ac.uk tier 1');
+  eq(e.sb.isBlockedSource('https://www.wenweipo.com/a'), true, 'wenweipo blocked');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
