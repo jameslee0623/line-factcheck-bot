@@ -235,7 +235,8 @@ function setupPage() {
         // 每一個事件、機器人完全沒反應，但這頁以前只看網址開頭、全綠。
         // 只比對，不顯示密鑰的值。
         const tokenMatch = endpoint.match(/[?&]token=([^&]*)/);
-        const endpointToken = tokenMatch ? decodeURIComponent(tokenMatch[1]) : '';
+        let endpointToken = '';
+        if (tokenMatch) { try { endpointToken = decodeURIComponent(tokenMatch[1]); } catch (e) { endpointToken = tokenMatch[1]; } }
         const webhookToken = prop('WEBHOOK_TOKEN', '');
         if (!endpoint) {
           row('Webhook', 'bad', 'LINE 沒有設定 webhook 網址');
@@ -353,6 +354,12 @@ function clampNum(name, dflt, min, max) {
   if (isNaN(n)) return dflt;
   return Math.min(max, Math.max(min, n));
 }
+// 開關解析：沒設或空值用預設，'0' 是關，其他（1/true/on）都是開。
+function toggleProp(name, dfltOn) {
+  const v = prop(name, '');
+  if (v === '') return dfltOn;
+  return v !== '0';
+}
 function settings() {
   // 回答字數上限會代入提示詞裡的 {ANSWER_LIMIT}（自己改過提示詞就沒有這個記號，
   // 那時面板的數字不影響自訂提示詞）。
@@ -363,23 +370,23 @@ function settings() {
     systemPrompt: prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT).split('{ANSWER_LIMIT}').join(String(answerChars)),
     triggers: splitList(prop('TRIGGERS', TRIGGERS_DEFAULT.join(','))),
     autoMinChars: clampNum('AUTO_MIN_CHARS', 200, 0, 10000),
-    autoCheck: prop('AUTO_CHECK', '1') !== '0',
+    autoCheck: toggleProp('AUTO_CHECK', true),
     maxReplyChars: clampNum('MAX_REPLY_CHARS', 5000, 100, 5000),
     maxOutputTokens: clampNum('MAX_OUTPUT_TOKENS', 2000, 100, 65536),
     maxSearchQueryChars: clampNum('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS, 10, 10000),
     maxAnswerChars: answerChars,
     maxSources: clampNum('MAX_SOURCES', 8, 1, 10),
-    showSources: prop('SHOW_SOURCES', '1') !== '0',
+    showSources: toggleProp('SHOW_SOURCES', true),
     rememberHours: clampNum('REMEMBER_HOURS', 6, 1, 6),
     rememberCount: clampNum('REMEMBER_COUNT', 20, 5, 50),
-    fetchLinkText: prop('FETCH_LINK_TEXT', '1') !== '0',
-    image: prop('IMAGE', '1') !== '0',
-    video: prop('VIDEO', '1') !== '0',
-    exa: prop('EXA', '1') !== '0' && prop('EXA_API_KEY', '') !== '',
+    fetchLinkText: toggleProp('FETCH_LINK_TEXT', true),
+    image: toggleProp('IMAGE', true),
+    video: toggleProp('VIDEO', true),
+    exa: toggleProp('EXA', true) && prop('EXA_API_KEY', '') !== '',
     exaKey: prop('EXA_API_KEY', '') !== '',
     // 開關一律「不是 0 就是開」：手動寫 true/on 也算開，不會默默變關。
-    showChecking: prop('SHOW_CHECKING', '0') !== '0',
-    dark: prop('DARK_BG', '1') !== '0',
+    showChecking: toggleProp('SHOW_CHECKING', false),
+    dark: toggleProp('DARK_BG', true),
     listsUpdated: prop('LISTS_UPDATED', ''),
     ownerId: prop('OWNER_USER_ID', '')
   };
@@ -482,17 +489,22 @@ function learnGroupAndMember(src) {
 // ---------- 自動查核名單 ----------
 // 沒設名單 = 全部人都可以自動查核（原本的行為）。
 // 一旦在面板動過任何一個人，名單就建立了，之後新加入的人預設是關的，要在面板打開。
+const _allowWarned = {};
 function allowMap(groupId) {
   const raw = prop('ALLOW_' + groupId, '');
   if (!raw) return null; // 沒設名單 = 全部人都可以（原本的行為）
-  try {
-    return JSON.parse(raw);
-  } catch (e) {
-    // 名單壞掉（手動改屬性打錯字）不能默默變成「全部人都可以」：
-    // 那會讓被關掉的人恢復自動查核。壞掉就先全部關，並記在 log 裡。
-    console.log('自動查核名單損壞（ALLOW_' + groupId + '），先全部關閉：' + e);
+  let parsed = null;
+  try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    // 名單壞掉（手動改屬性打錯字、寫成 null/陣列）不能默默變成「全部人都可以」：
+    // 那會讓被關掉的人恢復自動查核。壞掉就先全部關，並記在 log 裡（一次執行只記一次）。
+    if (!_allowWarned[groupId]) {
+      _allowWarned[groupId] = true;
+      console.log('自動查核名單損壞（ALLOW_' + groupId + '），先全部關閉');
+    }
     return {};
   }
+  return parsed;
 }
 
 function isAllowed(groupId, userId) {
@@ -533,9 +545,12 @@ function fetchLinkText(url) {
     let ctype = '';
     try {
       const h = res.getHeaders() || {};
-      ctype = String(h['Content-Type'] || h['content-type'] || '').toLowerCase();
+      Object.keys(h).forEach(function (k) { if (k.toLowerCase() === 'content-type') ctype = String(h[k]).toLowerCase(); });
     } catch (e) { ctype = ''; }
-    if (ctype && ctype.indexOf('text/') !== 0 && ctype.indexOf('application/xhtml') !== 0) {
+    const readable = ctype.indexOf('text/') === 0 || ctype.indexOf('application/xhtml') === 0 ||
+      ctype.indexOf('application/json') === 0 || ctype.indexOf('application/xml') === 0 ||
+      ctype.indexOf('application/rss') === 0 || ctype.indexOf('application/atom') === 0;
+    if (ctype && !readable) {
       console.log('連結不是文字內容（' + ctype + '），不讀內文：' + url);
       return '';
     }
@@ -856,9 +871,12 @@ function updateCredibilityLists() {
   } catch (e) {
     console.log('內容農場清單下載失敗: ' + e);
   }
-  if (!cred1Ok || !ubOk || !farmOk) {
-    console.log('可信度名單更新取消：有來源下載失敗（CRED-1 ' + (cred1Ok ? 'ok' : '失敗') +
-      '，uBlacklist ' + (ubOk ? 'ok' : '失敗') + '，內容農場 ' + (farmOk ? 'ok' : '失敗') + '），舊名單不動');
+  // 下載成功但一個網域都沒有（上游回錯誤頁、清單被清空）也算失敗：
+  // 三個來源本來都有幾千個網域，0 個表示那個來源壞了。
+  // 第一次安裝沒有舊名單可比（縮水保護幫不上忙），更要擋。
+  if (!cred1Ok || !ubOk || !farmOk || !cred1n || !ubn || !farmn) {
+    console.log('可信度名單更新取消：有來源下載失敗或沒有網域（CRED-1 ' + cred1n +
+      ' 個，uBlacklist ' + ubn + ' 個，內容農場 ' + farmn + ' 個），舊名單不動');
     return false;
   }
   // 子網域多餘：如果上一層已經在名單裡（例如 youthwant.com.tw 在，
@@ -963,9 +981,10 @@ function exaSearch(query, s) {
       // 優先用 highlights（問句相關的段落），沒有才用整頁文字開頭。
       const highlights = Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '');
-      const content = (highlights || r.text || '').slice(0, 500);
-      if (!r.title && !content) return;
-      results.push({ title: r.title || '', url: r.url, content: content });
+      const content = (highlights || (typeof r.text === 'string' ? r.text : '')).slice(0, 500);
+      const title = typeof r.title === 'string' ? r.title : '';
+      if (!title && !content) return;
+      results.push({ title: title, url: String(r.url), content: content });
     });
     console.log('Exa 搜尋：找到 ' + results.length + ' 則結果');
     return results;
@@ -985,7 +1004,7 @@ function firstUrl(text) {
   let url = m[0];
   // 中文括號和引號不會出現在真正的網址裡：連結後面直接接著「」很扯」這種字時，
   // 在第一個括號/引號處切斷，不然整串中文會被當成網址的一部分。
-  const cut = url.search(/[」】》〉"'’”]/);
+  const cut = url.search(/[」】》〉]/);
   if (cut !== -1) url = url.slice(0, cut);
   let prev = '';
   while (url !== prev) {
@@ -1232,6 +1251,15 @@ function handleEventInner(ev) {
         replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
         return;
       }
+      // 開關關掉就直接回，不要先推「查詢中」浪費推播額度。
+      if (target.type === 'image' && !s.image) {
+        replyLine(token, '圖片查核目前是關的（擁有者可以在設定面板打開）。', s);
+        return;
+      }
+      if (target.type === 'video' && !s.video) {
+        replyLine(token, '影片查核目前是關的（擁有者可以在設定面板打開）。', s);
+        return;
+      }
       showChecking(isGroup ? groupId : src.userId, isGroup, s);
       // 使用者回覆時打的問題要一起送去查核，不能丟掉只查被回覆的內容：
       // 「查 這張圖說的藥真的有效嗎」問的是藥，不是泛泛查核整張圖。
@@ -1243,10 +1271,6 @@ function handleEventInner(ev) {
         .forEach(function (m) { userWords = userWords.slice(0, m.index) + userWords.slice(m.index + m.length); });
       userWords = stripTrigger(userWords.trim(), s.triggers);
       if (target.type === 'image') {
-        if (!s.image) {
-          replyLine(token, '圖片查核目前是關的（擁有者可以在設定面板打開）。', s);
-          return;
-        }
         const img = downloadLineImage(target.id);
         if (!img.ok) {
           replyLine(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s);
@@ -1258,10 +1282,6 @@ function handleEventInner(ev) {
         return;
       }
       if (target.type === 'video') {
-        if (!s.video) {
-          replyLine(token, '影片查核目前是關的（擁有者可以在設定面板打開）。', s);
-          return;
-        }
         const vidQ = userWords ? '請查核這段影片裡的內容。使用者問：' + userWords : '';
         checkVideo(token, target.id, isGroup ? groupId : src.userId, s, vidQ);
         return;
@@ -1269,7 +1289,7 @@ function handleEventInner(ev) {
       let q = target.sender ? '以下是' + target.sender + '說的話，請查核：\n' + target.text
         : '以下是被回覆的訊息，請查核：\n' + target.text;
       if (userWords) q = q + '\n\n使用者問：' + userWords;
-      const qLe = linkEnrichment(firstUrl(q), s, target.text);
+      const qLe = linkEnrichment(firstUrl(target.text), s, target.text);
       if (qLe.failed) {
         replyLine(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s);
         return;
@@ -1529,8 +1549,12 @@ function handlePostback(ev) {
       return;
     }
     if (key !== 'FETCH_LINK_TEXT' && key !== 'IMAGE' && key !== 'EXA' && key !== 'DARK_BG' && key !== 'VIDEO' && key !== 'SHOW_CHECKING' && key !== 'AUTO_CHECK' && key !== 'SHOW_SOURCES') return;
-    const dflt = key === 'SHOW_CHECKING' ? '0' : '1';
-    setProp(key, prop(key, dflt) === '1' ? '0' : '1');
+    // 照目前顯示的狀態翻，不要照原始屬性值翻：手動寫 true 時顯示開，
+    // 照原始值翻會先寫成 '1'（還是開），按了像沒反應。
+    const curOn = { FETCH_LINK_TEXT: s.fetchLinkText, IMAGE: s.image, EXA: toggleProp('EXA', true),
+      DARK_BG: s.dark, VIDEO: s.video, SHOW_CHECKING: s.showChecking,
+      AUTO_CHECK: s.autoCheck, SHOW_SOURCES: s.showSources }[key];
+    setProp(key, curOn ? '0' : '1');
     replyFlex(token, panelFlex(settings()));
     return;
   }
@@ -2219,8 +2243,16 @@ function askGemini(question, media, s, searchQuery) {
     ((res.code === 400 || res.code === 403) && !/API_KEY_INVALID|API key not valid/i.test(res.body || ''));
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
-    const res2 = callGeminiModel(fallback, key, q, media, s, !searched);
-    if (res2.ok) return attachSources(res2.text, searched ? searchItems : res2.sources, s.maxSources, s.showSources);
+    // 主要模型 400/403 時，callGeminiModel 已經拿掉搜尋工具重試過了；
+    // 備用模型不要再附工具試一次，不然一則問題最多打 4 次 Gemini。
+    const fallbackTools = !searched && res.code !== 400 && res.code !== 403;
+    const res2 = callGeminiModel(fallback, key, q, media, s, fallbackTools);
+    if (res2.ok) {
+      if (!searched && !fallbackTools && !(res2.sources || []).length) {
+        res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
+      }
+      return attachSources(res2.text, searched ? searchItems : res2.sources, s.maxSources, s.showSources);
+    }
     return friendlyGeminiError(res2.code, res2.body, fallback);
   }
   return friendlyGeminiError(res.code, res.body, primary);
@@ -2321,6 +2353,11 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
       console.log('Gemini 擋下內容: ' + (blockReason || finishReason));
       return { ok: false, code: -2, body: '' };
     }
+    if (finishReason === 'MAX_TOKENS') {
+      // 思考把輸出額度吃光、一個字都沒寫出來：不是連不上，重試也一樣。
+      console.log('Gemini 輸出額度用完，沒有文字');
+      return { ok: false, code: -3, body: '' };
+    }
     console.log('Gemini 沒有文字回應: ' + body.slice(0, 300));
     return { ok: false, code: 0, body: '' };
   }
@@ -2335,9 +2372,11 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
       sources.push({ title: w.title || '', url: w.uri });
     }
   });
-  // 回答被輸出上限截斷要明講，不能把半句話當完整判決送出去。
-  const truncated = cand && cand.finishReason === 'MAX_TOKENS';
-  return { ok: true, text: text.trim() + (truncated ? '\n（回答太長，後面被截斷了）' : ''), sources: sources };
+  // 回答被截斷或後半被擋要明講，不能把半句話當完整判決送出去。
+  let suffix = '';
+  if (cand && cand.finishReason === 'MAX_TOKENS') suffix = '\n（回答太長，後面被截斷了）';
+  else if (cand && /SAFETY|RECITATION|BLOCKLIST|PROHIBITED/.test(cand.finishReason || '')) suffix = '\n（後面的內容被 Gemini 擋下來了）';
+  return { ok: true, text: text.trim() + suffix, sources: sources };
 }
 
 // 記一次 Gemini generateContent 成功呼叫：今天第幾次、最近 60 秒第幾次。
@@ -2377,6 +2416,7 @@ function geminiCallCounts(model) {
 // 看機器人自己的計數（今天打幾次、最近 60 秒打幾次）對照免費額度表來判斷。
 function friendlyGeminiError(code, body, model) {
   if (code === -2) return '這個內容被 Gemini 擋下來了，無法查核。';
+  if (code === -3) return '這個問題太長了，回答寫不完。請把問題拆小一點再問。';
   if (code === 429) {
     const b = body || '';
     // 每天額度是比較嚴重的限制，兩個標記都在時先講每天的。

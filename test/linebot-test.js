@@ -1479,6 +1479,8 @@ t('104. list update merges CRED-1 + uBlacklist, dedups, chunks at 8000', () => {
   for (let i = 0; i < 50; i++) { ub += '*://ub' + i + '.com/*\n'; expected['ub' + i + '.com'] = true; }
   e.state.cred1 = cred1;
   e.state.ublocklist = ub;
+  e.state.terminator = 'farm1.com\n';
+  expected['farm1.com'] = true;
   eq(e.sb.updateCredibilityLists(), true, 'update ok');
   eq(listCalls(e).length, 3, 'all three lists fetched');
   const count = parseInt(e.props.get('DENY_COUNT'), 10);
@@ -1549,10 +1551,11 @@ t('109. monthly model check also updates the lists', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k' });
   e.state.cred1 = { 'bad1.com': { c: 'u', s: 0.1 } };
-  e.state.ublocklist = '';
+  e.state.ublocklist = '*://*.ub1.com/*\n';
+  e.state.terminator = 'farm1.com\n';
   e.sb.monthlyModelCheck();
   eq(e.props.get('DENY_COUNT'), '1', 'lists updated by monthly check');
-  eq(e.props.get('DENY_0'), 'com:bad1', 'domain stored (encoded)');
+  eq(e.props.get('DENY_0'), 'com:bad1,farm1,ub1', 'domains stored (encoded)');
   assert(e.props.get('LISTS_UPDATED'), 'date stamped');
   assert(e.logs.some(l => l.indexOf('可信度名單已更新') !== -1), 'update logged: ' + e.logs.join(' / '));
 });
@@ -2915,6 +2918,8 @@ t('210. model list fails: denylist still updates', () => {
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.state.listCode = 500;
   e.state.cred1 = { 'badfarm.com': { s: 0.1 } };
+  e.state.ublocklist = '*://*.ub1.com/*\n';
+  e.state.terminator = 'farm1.com\n';
   e.sb.monthlyModelCheck();
   eq(e.props.get('LISTS_UPDATED'), new Date().toISOString().slice(0, 10), 'lists updated despite models failure');
 });
@@ -3587,8 +3592,8 @@ t('266. denylist shrink guard: new list under half of old -> old kept', () => {
   for (let i = 0; i < 100; i++) old.push('old' + i + '.com');
   setProps(e, { DENY_COUNT: '1', DENY_0: old.join(','), LISTS_UPDATED: '2026-10-01' });
   e.state.cred1 = { 'bad1.com': { c: 'u', s: 0.1 } };
-  e.state.ublocklist = '';
-  e.state.terminator = '';
+  e.state.ublocklist = '*://*.ub1.com/*\n';
+  e.state.terminator = 'farm1.com\n';
   eq(e.sb.updateCredibilityLists(), false, 'shrunk list rejected');
   eq(e.props.get('DENY_0'), old.join(','), 'old list kept');
 });
@@ -3597,7 +3602,7 @@ t('267. denylist normalization: www. stripped, shared-host parents dropped', () 
   const e = fresh();
   e.state.cred1 = { 'www.bad1.com': { c: 'u', s: 0.1 }, 'pixnet.net': { c: 'u', s: 0.1 }, 'wordpress.com': { c: 'u', s: 0.1 } };
   e.state.ublocklist = '*://*.www.bad2.com/*\n';
-  e.state.terminator = '';
+  e.state.terminator = 'farm1.com\n';
   eq(e.sb.updateCredibilityLists(), true, 'update ok');
   assert(e.sb.isDenylisted('https://www.bad1.com/a'), 'www.bad1 stored as bad1, matches');
   assert(e.sb.isDenylisted('https://bad2.com/a'), 'ublocklist www stripped');
@@ -3952,6 +3957,42 @@ t('296. Exa toggle without key explains instead of flipping', () => {
   e.sb.handleEvent(postEv({ data: 'panel:toggle:EXA' }));
   eq(e.props.has('EXA'), false, 'toggle not flipped without key');
   assert(replyTexts(e).some(t => t.indexOf('EXA_API_KEY') !== -1), 'explains missing key');
+});
+
+t('297. re-audit: empty-but-200 denylist source blocks the update', () => {
+  const e = fresh();
+  e.state.cred1 = { 'bad1.com': { c: 'u', s: 0.1 } };
+  e.state.ublocklist = '*://*.ub1.com/*\n';
+  e.state.terminator = ''; // 下載成功但沒有網域 = 上游壞了
+  eq(e.sb.updateCredibilityLists(), false, 'empty source blocks first install subset');
+  eq(e.props.has('DENY_COUNT'), false, 'nothing stored');
+});
+
+t('298. re-audit: firstUrl keeps apostrophes inside URLs', () => {
+  const e = fresh();
+  eq(e.sb.firstUrl("看 https://en.wikipedia.org/wiki/Don't 這個"), "https://en.wikipedia.org/wiki/Don't", 'apostrophe kept');
+  eq(e.sb.firstUrl('「https://example.com/a」很扯'), 'https://example.com/a', 'bracket still cuts');
+});
+
+t('299. re-audit: persistent 400 costs at most 3 Gemini calls', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.state.gemini = () => e.resp(400, '{"error":{"message":"bad request"}}');
+  e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  assert(geminiCalls(e).length <= 3, 'calls capped: ' + geminiCalls(e).length);
+});
+
+t('300. re-audit: toggle flips by displayed state, empty value uses default', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('DARK_BG', 'true');
+  e.sb.handleEvent(postEv({ data: 'panel:toggle:DARK_BG' }));
+  eq(e.props.get('DARK_BG'), '0', 'true (shown on) flips to off in one tap');
+  e.props.set('SHOW_CHECKING', '');
+  eq(e.sb.settings().showChecking, false, 'empty SHOW_CHECKING is off (default)');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
