@@ -1221,15 +1221,17 @@ t('85. grounding: model writes a wrong source list -> bot replaces it with numbe
   assert(reply.indexOf('錯的來源') === -1, 'model list gone');
 });
 
-t('86. no search results -> bot appends nothing, model text unchanged', () => {
+t('86. no search results -> invented citations and model source list removed', () => {
   const e = fresh();
-  setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   const modelText = '答案是這樣[1]。\n\n資料來源：\n- 某來源：https://example.com/x [1]';
   e.state.gemini = () => e.resp(200, e.geminiOk(modelText, []));
   e.sb.handleEvent(msgEv({ text: '查 這個說法是真的嗎' }));
   const reply = replyTexts(e)[0];
-  assert(reply.indexOf('答案是這樣[1]') !== -1, 'body kept: ' + reply);
-  assert(reply.indexOf('某來源：https://example.com/x [1]') !== -1, 'model list kept when no real sources');
+  assert(reply.indexOf('答案是這樣') !== -1, 'body kept: ' + reply);
+  assert(reply.indexOf('[1]') === -1, 'phantom citation removed: ' + reply);
+  assert(reply.indexOf('某來源') === -1, 'invented source list removed: ' + reply);
 });
 
 t('87. Exa toggle off + key set -> no Exa call, falls back to Google Search tool', () => {
@@ -3848,6 +3850,78 @@ t('287. corrupt allow-list fails closed, not open', () => {
   e.props.set('ALLOW_C1', '{broken json');
   eq(e.sb.isAllowed('C1', 'U1'), false, 'corrupt list denies');
   eq(e.sb.isAllowed('C2', 'U1'), true, 'no list still allows everyone');
+});
+
+t('288. helper calls (OCR) do not carry the verdict system prompt', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('EXA_API_KEY', 'exa-key');
+  e.sb.handleEvent(msgEv({ message: { type: 'image', id: 'img1' } }));
+  const ocrQ = geminiQuestion(e, 0);
+  assert(ocrQ.indexOf('請把這張圖片裡的所有文字') !== -1, 'OCR instruction present');
+  assert(ocrQ.indexOf('要查核的內容') === -1, 'no verdict prompt wrapper on helper call');
+  assert(ocrQ.indexOf('內容屬實') === -1, 'no verdict format on helper call');
+});
+
+t('289. citation markers [9] [10] stripped when source list off; years kept', () => {
+  const e = fresh();
+  eq(e.sb.stripCitationMarkers('說法[9]和[10]，2024年[2024]的研究'), '說法和，2024年[2024]的研究', 'strip 9/10, keep year');
+});
+
+t('290. primary 400 falls back to Lite; API key error does not', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  let n = 0;
+  e.state.gemini = (url) => {
+    n++;
+    if (url.indexOf('gemini-3.8-flash') !== -1) return e.resp(400, '{"error":{"message":"model limit"}}');
+    return e.resp(200, e.geminiOk('備用模型答案', []));
+  };
+  e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  assert(replyTexts(e).some(t => t.indexOf('備用模型答案') !== -1), 'fallback answered: ' + replyTexts(e).join(' / '));
+});
+
+t('291. MAX_TOKENS truncation noted; safety block gets its own message', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.state.gemini = () => e.resp(200, { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '答案寫到一半' }] } }] });
+  e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  assert(replyTexts(e)[0].indexOf('被截斷') !== -1, 'truncation noted: ' + replyTexts(e)[0]);
+  const e2 = fresh();
+  e2.props.set('GEMINI_API_KEY', 'k');
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.state.gemini = () => e2.resp(200, { promptFeedback: { blockReason: 'SAFETY' } });
+  e2.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  assert(replyTexts(e2)[0].indexOf('被 Gemini 擋下來') !== -1, 'blocked message: ' + replyTexts(e2)[0]);
+  eq(geminiCalls(e2).length, 1, 'no pointless retries on block');
+});
+
+t('292. 429 retryDelay of hours means daily quota, not per-minute', () => {
+  const e = fresh();
+  const daily = e.sb.friendlyGeminiError(429, '{"error":{"details":[{"retryDelay":"3600s"}]}}', 'gemini-3.8-flash');
+  assert(daily.indexOf('明天') !== -1, 'hours delay -> daily: ' + daily);
+  const minute = e.sb.friendlyGeminiError(429, '{"error":{"details":[{"retryDelay":"30s"}]}}', 'gemini-3.8-flash');
+  assert(minute.indexOf('等一分鐘') !== -1, 'seconds delay -> minute: ' + minute);
+});
+
+t('293. one malformed Exa result does not discard the rest', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('EXA_API_KEY', 'exa-key');
+  e.state.exa = { results: [
+    null,
+    { title: '壞的', url: 'https://bad.example.com/a', highlights: 'not-an-array' },
+    { url: 'https://empty.example.com/a' },
+    { title: '衛福部闢謠', url: 'https://www.mohw.gov.tw/news/1', text: '衛福部表示沒有證據。' },
+  ] };
+  e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
+  const q = geminiQuestion(e, 0);
+  assert(q.indexOf('衛福部表示沒有證據') !== -1, 'good result kept');
+  assert(q.indexOf('empty.example.com') === -1, 'url-only result dropped');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

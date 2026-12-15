@@ -954,11 +954,19 @@ function exaSearch(query, s) {
       return [];
     }
     const data = JSON.parse(res.getContentText());
-    const results = (data.results || []).map(function (r) {
+    // 一筆格式壞掉不能丟掉全部結果：逐筆檢查，壞的跳過，好的留著。
+    // 只有網址、沒有標題也沒有內文的結果不算證據，一起丟掉。
+    const rawResults = Array.isArray(data.results) ? data.results : [];
+    const results = [];
+    rawResults.forEach(function (r) {
+      if (!r || typeof r !== 'object' || !r.url) return;
       // 優先用 highlights（問句相關的段落），沒有才用整頁文字開頭。
-      const highlights = (r.highlights || []).join(' ');
-      return { title: r.title || '', url: r.url || '', content: (highlights || r.text || '').slice(0, 500) };
-    }).filter(function (r) { return r.url; });
+      const highlights = Array.isArray(r.highlights) ? r.highlights.join(' ')
+        : (typeof r.highlights === 'string' ? r.highlights : '');
+      const content = (highlights || r.text || '').slice(0, 500);
+      if (!r.title && !content) return;
+      results.push({ title: r.title || '', url: r.url, content: content });
+    });
     console.log('Exa 搜尋：找到 ' + results.length + ' 則結果');
     return results;
   } catch (err) {
@@ -2089,12 +2097,13 @@ function formatSourceList(items) {
 // 清單關掉時，內文的 [1]、[2] 也一起拿掉，不然編號指不到清單會讓人困惑；
 // 只有 1 到 8 的編號才拿掉，年份這種 [2024] 不動。
 function stripCitationMarkers(text) {
-  return (text || '').replace(/\[([1-8])(?:\s*,\s*[1-8])*\]/g, '').replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
+  return (text || '').replace(/\[(\d{1,2})(?:\s*,\s*\d{1,2})*\]/g, '').replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
 }
 function attachSources(text, items, limit, showSources) {
   if (!showSources) return stripCitationMarkers(stripModelSources(text));
   items = (items || []).slice(0, limit || (items || []).length);
-  if (!items.length) return text;
+  // 沒有真來源時，模型自己編的 [1] 編號和來源清單也要拿掉，不能留著騙人。
+  if (!items.length) return stripCitationMarkers(stripModelSources(text));
   return stripModelSources(text) + '\n\n資料來源：\n' + formatSourceList(items);
 }
 
@@ -2108,7 +2117,7 @@ function readMediaText(media, s) {
   const prompt = isVideo
     ? '請看這段影片，寫出影片裡說了什麼話、畫面上的文字，以及發生了什麼事。只要寫內容，不要加任何判斷或查核。'
     : '請把這張圖片裡的所有文字完整寫出來。如果圖片裡沒有文字，就簡單描述圖片在說什麼。只要寫文字和描述，不要加任何判斷或查核。';
-  const res = callGeminiModel(model, key, prompt, media, s, false);
+  const res = callGeminiModel(model, key, prompt, media, s, false, true);
   if (!res.ok) return '';
   return (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
 }
@@ -2121,7 +2130,7 @@ function summarizeForSearch(text, s) {
   const key = prop('GEMINI_API_KEY', '');
   if (!key) return text.slice(0, max);
   const model = s.fallback || s.model;
-  const res = callGeminiModel(model, key, '請把下面這段文字濃縮成 ' + max + ' 字以內的摘要，保留最重要的主張、數字、人名和地名。只要寫摘要，不要加任何判斷或查核。\n\n' + text, '', s, false);
+  const res = callGeminiModel(model, key, '請把下面這段文字濃縮成 ' + max + ' 字以內的摘要，保留最重要的主張、數字、人名和地名。只要寫摘要，不要加任何判斷或查核。\n\n' + text, '', s, false, true);
   if (!res.ok || !res.text) return text.slice(0, max);
   return res.text.replace(/\s+/g, ' ').trim().slice(0, max);
 }
@@ -2193,7 +2202,10 @@ function askGemini(question, media, s, searchQuery) {
   if (res.ok) return attachSources(res.text, searched ? searchItems : res.sources, s.maxSources, s.showSources);
 
   // 可以換備用模型試試的錯誤：429（額度用完）、404（型號退役）、5xx（Google 那邊暫時出錯）、0（連不上或回應壞掉）
-  const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code >= 500;
+  // 400/403 也換備用模型試：可能是主要模型自己的限制，備用模型能回答。
+  // 金鑰錯誤除外——換模型也沒用。
+  const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code >= 500 ||
+    ((res.code === 400 || res.code === 403) && !/API_KEY_INVALID|API key not valid/i.test(res.body || ''));
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
     const res2 = callGeminiModel(fallback, key, q, media, s, !searched);
@@ -2206,11 +2218,11 @@ function askGemini(question, media, s, searchQuery) {
 // 呼叫 Gemini（必要時會重試）。成功回傳 { ok: true, text }，失敗回傳 { ok: false, code, body }。
 // useTools=false 時不附 Google 搜尋工具（Exa 已經搜過了，或本來就沒要用）。
 // 503 / 5xx / 連不上時等 2 秒再試一次（Google 暫時太忙，通常幾秒就好）。
-function callGeminiModel(model, key, question, media, s, useTools) {
+function callGeminiModel(model, key, question, media, s, useTools, raw) {
   s = s || settings();
   if (useTools === undefined) useTools = true;
   console.log('Gemini model: ' + model); // 在執行紀錄裡可以看到實際用的型號
-  const res = tryOnce(model, key, question, media, useTools, s);
+  const res = tryOnce(model, key, question, media, useTools, s, raw);
   if (res.ok) return res;
   // 搜尋工具可能不在免費額度內（Gemini 3.x 免費版不能用 Google 搜尋）：
   // 400 / 403 / 429 都拿掉搜尋再試一次（金鑰錯誤除外，重試也沒用）。
@@ -2219,7 +2231,7 @@ function callGeminiModel(model, key, question, media, s, useTools) {
   // 第一次就沒用搜尋工具時，重試會是一模一樣的請求，所以不重試。
   if (useTools && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid/i.test(res.body)) {
     console.log(res.code + '，改用無搜尋重試');
-    const res2 = tryOnce(model, key, question, media, false, s);
+    const res2 = tryOnce(model, key, question, media, false, s, raw);
     if (res2.ok) {
       res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
       return res2;
@@ -2232,17 +2244,19 @@ function callGeminiModel(model, key, question, media, s, useTools) {
   if (res.code === 0 || res.code >= 500) {
     console.log(res.code + '，等 2 秒再試一次');
     Utilities.sleep(2000);
-    return tryOnce(model, key, question, media, useTools, s);
+    return tryOnce(model, key, question, media, useTools, s, raw);
   }
   return res;
 }
 
 // 真正送一次請求。useTools=true 會附上 Google 搜尋。
-function tryOnce(model, key, question, media, useTools, s) {
+function tryOnce(model, key, question, media, useTools, s, raw) {
   s = s || settings();
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(key);
 
-  const parts = [{ text: s.systemPrompt + '\n\n要查核的內容：\n' + question }];
+  // raw=true 是輔助呼叫（讀圖、濃縮摘要）：不要附查核提示詞。
+  // 附了會浪費輸入額度，還可能讓讀出的文字混入判決格式和引用編號，污染搜尋問題。
+  const parts = [{ text: raw ? question : s.systemPrompt + '\n\n要查核的內容：\n' + question }];
   if (media) {
     parts.push({ inlineData: { mimeType: media.mimeType || 'image/jpeg', data: media.data } });
   }
@@ -2288,6 +2302,14 @@ function tryOnce(model, key, question, media, useTools, s) {
     ? (cand.content.parts || []).map(function (p) { return p.text || ''; }).join('')
     : '';
   if (!text) {
+    // 內容被安全機制擋下跟連不上是兩回事：不要當連線失敗重試燒額度，
+    // 也不要跟使用者說「連不上」。
+    const blockReason = (data.promptFeedback && data.promptFeedback.blockReason) || '';
+    const finishReason = (cand && cand.finishReason) || '';
+    if (blockReason || /SAFETY|RECITATION|BLOCKLIST|PROHIBITED/.test(finishReason)) {
+      console.log('Gemini 擋下內容: ' + (blockReason || finishReason));
+      return { ok: false, code: -2, body: '' };
+    }
     console.log('Gemini 沒有文字回應: ' + body.slice(0, 300));
     return { ok: false, code: 0, body: '' };
   }
@@ -2302,7 +2324,9 @@ function tryOnce(model, key, question, media, useTools, s) {
       sources.push({ title: w.title || '', url: w.uri });
     }
   });
-  return { ok: true, text: text.trim(), sources: sources };
+  // 回答被輸出上限截斷要明講，不能把半句話當完整判決送出去。
+  const truncated = cand && cand.finishReason === 'MAX_TOKENS';
+  return { ok: true, text: text.trim() + (truncated ? '\n（回答太長，後面被截斷了）' : ''), sources: sources };
 }
 
 // 記一次 Gemini generateContent 成功呼叫：今天第幾次、最近 60 秒第幾次。
@@ -2341,11 +2365,20 @@ function geminiCallCounts(model) {
 // 先看 quotaId（PerMinute / PerDay 最準），再看 retryDelay；都沒有時，
 // 看機器人自己的計數（今天打幾次、最近 60 秒打幾次）對照免費額度表來判斷。
 function friendlyGeminiError(code, body, model) {
+  if (code === -2) return '這個內容被 Gemini 擋下來了，無法查核。';
   if (code === 429) {
     const b = body || '';
-    if (/PerMinute/i.test(b)) return '問太快了，等一分鐘再試一次。';
+    // 每天額度是比較嚴重的限制，兩個標記都在時先講每天的。
     if (/PerDay/i.test(b)) return '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。';
-    if (/retryDelay|per minute/i.test(b)) return '問太快了，等一分鐘再試一次。';
+    if (/PerMinute/i.test(b)) return '問太快了，等一分鐘再試一次。';
+    // retryDelay 要看秒數：等幾小時的是每天額度，不是每分鐘。
+    const delay = b.match(/"retryDelay"\s*:\s*"([\d.]+)s"/);
+    if (delay) {
+      return parseFloat(delay[1]) > 120
+        ? '今天問太多了，主要和備用模型的免費額度都用完了，明天再試。'
+        : '問太快了，等一分鐘再試一次。';
+    }
+    if (/per minute/i.test(b)) return '問太快了，等一分鐘再試一次。';
     const limits = (model && GEMINI_FREE_LIMITS[model]) || null;
     if (limits) {
       const counts = geminiCallCounts(model);
