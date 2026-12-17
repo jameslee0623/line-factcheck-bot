@@ -400,11 +400,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.13', () => {
+t('14. doPost logs Bot version 1.3.14', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.13') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.14') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -962,13 +962,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.13') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.14') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.13') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.14') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4214,6 +4214,17 @@ t('322. everything: truncateForLine keeps source list whole', () => {
   const out = e.sb.truncateForLine(body + '\n\n資料來源：\n- A：https://a.example [1]', e.sb.settings());
   assert(out.length <= 300, 'within limit: ' + out.length);
   assert(out.indexOf('https://a.example [1]') !== -1, 'source intact');
+});
+
+t('323. watchdog interval 30: old trigger replaced once via marker', () => {
+  const e = fresh();
+  e.triggers.push({ getHandlerFunction: () => 'watchdogCheck', minutes: 15 });
+  e.sb.ensureWatchdogTrigger();
+  const wd = e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck');
+  eq(wd.length, 1, 'one watchdog trigger');
+  eq(wd[0].minutes, 30, 'rebuilt at 30 minutes');
+  e.sb.ensureWatchdogTrigger();
+  eq(e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck').length, 1, 'no rebuild when marker matches');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

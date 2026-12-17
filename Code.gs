@@ -57,11 +57,11 @@
  *   DENY_0、DENY_1……；LISTS_UPDATED 是更新日期）。
  *
  * === 守望者（自己檢查自己） ===
- *   每 15 分鐘跑一次 watchdogCheck（排程不用手動建立，打開設定面板時
+ *   每 30 分鐘跑一次 watchdogCheck（排程不用手動建立，打開設定面板時
  *   機器人自己建立）。只用備用模型 Lite 試一次（每天 500 次）；主要模型
  *   每天只有 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，
  *   連續失敗 2 次才 push 通知擁有者。Exa 不在檢查裡：測一次
- *   就要花一次搜尋額度，每 15 分鐘測會把每月 $10 額度燒光；而且 Exa
+ *   就要花一次搜尋額度，每 30 分鐘測會把每月 $10 額度燒光；而且 Exa
  *   壞了機器人還能回答（改用 Google 搜尋），不算停機。完全死掉（排程
  *   停了、部署刪了）時守望者自己也跑不起來——那要靠外面的 Healthchecks：
  *   每次檢查都 ping 它一次，斷了它就寄信通知。Healthchecks 自己不能
@@ -89,7 +89,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.13';
+const SCRIPT_VERSION = '1.3.14';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -305,7 +305,7 @@ function setupPage() {
   var wdOn = watchdogExists();
   var moOn = triggerExists();
   if (wdOn && moOn) {
-    row('排程', 'ok', '守望者每 15 分鐘 · 每月檢查每月 1 號');
+    row('排程', 'ok', '守望者每 30 分鐘 · 每月檢查每月 1 號');
   } else if (!wdOn && !moOn) {
     row('排程', 'bad', '守望者和每月檢查的排程都不見了——打開設定面板就會重建');
   } else if (!wdOn) {
@@ -319,14 +319,14 @@ function setupPage() {
   var fails = numProp('WATCHDOG_FAILS', 0);
   var failNote = fails > 0 ? '（備用模型連續失敗 ' + fails + ' 次）' : '';
   if (!lastOk) {
-    row('守望者最後回報', 'warn', '還沒回報過（部署後等 15 分鐘）' + failNote);
+    row('守望者最後回報', 'warn', '還沒回報過（部署後等 30 分鐘）' + failNote);
   } else {
     var ageMin = (Date.now() - Date.parse(lastOk)) / 60000;
     if (isNaN(ageMin) || ageMin < 0) {
       row('守望者最後回報', 'warn', '回報時間看不懂：' + lastOk + failNote);
-    } else if (ageMin <= 30 && fails > 0) {
+    } else if (ageMin <= 60 && fails > 0) {
       row('守望者最後回報', 'warn', agoText(ageMin) + '前' + failNote);
-    } else if (ageMin <= 30) {
+    } else if (ageMin <= 60) {
       row('守望者最後回報', 'ok', agoText(ageMin) + '前' + failNote);
     } else {
       row('守望者最後回報', 'bad', '已經 ' + agoText(ageMin) + '沒回報——排程或授權可能停了' + failNote);
@@ -2283,7 +2283,7 @@ function ensureMonthlyTrigger() {
 }
 
 // ---------- 守望者（自己檢查自己） ----------
-// 每 15 分鐘跑一次。只試備用模型 Lite（每天 500 次）；主要模型每天只有
+// 每 30 分鐘跑一次。只試備用模型 Lite（每天 500 次）；主要模型每天只有
 // 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，連續失敗
 // 2 次才 push 通知擁有者，避免一次短暫 503 就吵人。通知一天最多一則
 // （見 watchdogAlert），失敗計數在故障期間繼續累計、恢復才歸零。
@@ -2383,7 +2383,7 @@ function pingHealthchecks() {
   }
 }
 
-// 守望者警報一天最多推一則：持續故障時每 30 分鐘推一則，
+// 守望者警報一天最多推一則：持續故障時每 30 分鐘（每次檢查）推一則，
 // 一天 48 則、四天就把每月 200 則免費推播額度燒光，之後的警報和答案推播全死。
 // 第一次警報照樣快（連續失敗 2 次就推），之後同一場故障每天提醒一次。
 function watchdogAlert(ownerId, message, kind) {
@@ -2432,8 +2432,9 @@ function setupWatchdog() {
   triggers.forEach(function (tr) {
     if (tr.getHandlerFunction() === 'watchdogCheck') ScriptApp.deleteTrigger(tr);
   });
-  ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(15).create();
-  console.log('守望者已排程：每 15 分鐘檢查一次');
+  ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(30).create();
+  setProp('WATCHDOG_INTERVAL', '30');
+  console.log('守望者已排程：每 30 分鐘檢查一次');
 }
 
 // 設定面板打開時檢查排程：不存在就建立，面板最下面會顯示有沒有排程。
@@ -2441,11 +2442,18 @@ function watchdogExists() {
   return clockTriggerExists('watchdogCheck');
 }
 
+const WATCHDOG_INTERVAL_MIN = 30;
 function ensureWatchdogTrigger() {
   try {
-    if (watchdogExists()) return true;
-    ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(15).create();
-    console.log('守望者已排程：每 15 分鐘檢查一次');
+    // 舊版建的是 15 分鐘觸發器，觸發器物件看不到間隔：用標記屬性記
+    // 我們建的是幾分鐘，不一樣就刪掉重建一次（打開面板時發生）。
+    if (watchdogExists() && prop('WATCHDOG_INTERVAL', '') === String(WATCHDOG_INTERVAL_MIN)) return true;
+    ScriptApp.getProjectTriggers().forEach(function (tr) {
+      if (tr.getHandlerFunction() === 'watchdogCheck') ScriptApp.deleteTrigger(tr);
+    });
+    ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(WATCHDOG_INTERVAL_MIN).create();
+    setProp('WATCHDOG_INTERVAL', String(WATCHDOG_INTERVAL_MIN));
+    console.log('守望者已排程：每 ' + WATCHDOG_INTERVAL_MIN + ' 分鐘檢查一次');
     return true;
   } catch (err) {
     console.log('建立守望者排程失敗: ' + err);
