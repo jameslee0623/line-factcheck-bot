@@ -2502,7 +2502,7 @@ t('175. oEmbed fails but InnerTube works: title still comes from InnerTube', () 
   e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
   assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answer: ' + replyTexts(e)[0]);
   const q = geminiQuestion(e);
-  assert(q.indexOf('每天吃大蒜可以治百病') !== -1, 'InnerTube title in question: ' + q);
+  assert(q.indexOf('每天吃大蒜 可以治百病') !== -1, 'InnerTube transcript in question: ' + q);
 });
 
 t('176. oEmbed and InnerTube both work: InnerTube title wins', () => {
@@ -2512,7 +2512,7 @@ t('176. oEmbed and InnerTube both work: InnerTube title wins', () => {
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.sb.handleEvent(msgEv({ text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }));
   const q = geminiQuestion(e);
-  assert(q.indexOf('每天吃大蒜可以治百病') !== -1, 'InnerTube title in question: ' + q);
+  assert(q.indexOf('每天吃大蒜 可以治百病') !== -1, 'InnerTube transcript in question: ' + q);
   assert(q.indexOf('oEmbed 標題') === -1, 'oEmbed title not used when InnerTube works: ' + q);
   assert(e.calls.some(c => c.url.indexOf('oembed') !== -1), 'oEmbed called first for the title');
   const oi = e.calls.findIndex(c => c.url.indexOf('oembed') !== -1);
