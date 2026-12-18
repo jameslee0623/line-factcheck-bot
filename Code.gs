@@ -143,6 +143,10 @@ function prop(name, fallback) {
   return v ? v : (fallback || '');
 }
 
+// 金鑰/權杖/模型名複製貼上常帶前後空白：讀的時候 trim，
+// 不然標頭和模型名都無效，面板看起來卻一切正常。
+function propTrim(name, fallback) { return prop(name, fallback || '').trim(); }
+
 function setProp(name, value) {
   PropertiesService.getScriptProperties().setProperty(name, String(value));
 }
@@ -176,13 +180,21 @@ function jsonProp(name, dflt) {
 // 並行執行保護：去重標記、最近訊息、認領擁有者、名單更新都是
 // 「讀出來、改、寫回去」，兩個執行同時跑會互相蓋掉。拿不到鎖就照跑
 // （寧可偶爾重複，不要卡死訊息處理），鎖只等 5 秒。
-function withLock(fn) {
+function withLock(fn, failClosed) {
   let lock = null;
   try {
     lock = LockService.getScriptLock();
     if (!lock.tryLock(5000)) lock = null;
   } catch (e) { lock = null; }
+  // 去重/認領/名單寫入這種「兩個同時跑就出事」的，拿不到鎖就不要跑：
+  // 照跑會重複回覆、兩個人都認領成功、名單互相蓋掉。回傳 undefined，
+  // 呼叫端要自己處理（去重當重複跳過、認領當失敗）。
+  if (!lock && failClosed) return undefined;
   try { return fn(); } finally { if (lock) { try { lock.releaseLock(); } catch (e) {} } }
+}
+function safeSetProp(name, value) {
+  try { setProp(name, value); return true; }
+  catch (e) { console.log('寫入屬性 ' + name + ' 失敗：' + e); return false; }
 }
 
 // 切字串不要切一半 emoji（surrogate pair）：切出孤立的半個字元
@@ -444,8 +456,8 @@ function settings() {
   // 那時面板的數字不影響自訂提示詞）。
   const answerChars = clampNum('MAX_ANSWER_CHARS', 600, 100, 2000);
   return {
-    model: prop('GEMINI_MODEL', 'gemini-3.8-flash'),
-    fallback: prop('GEMINI_MODEL_FALLBACK', 'gemini-3.5-flash-lite'),
+    model: propTrim('GEMINI_MODEL', 'gemini-3.8-flash'),
+    fallback: propTrim('GEMINI_MODEL_FALLBACK', 'gemini-3.5-flash-lite'),
     systemPrompt: prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT).split('{ANSWER_LIMIT}').join(String(answerChars)),
     // TRIGGERS 手動改成只有逗號/空白會解析成空清單，手動觸發全死；
     // 空清單就用預設，面板那條路本來就不准存空的。
@@ -488,7 +500,7 @@ function claimOwner(userId) {
       return true;
     }
     return prop('OWNER_USER_ID', '').trim() === userId;
-  });
+  }, true) === true;
 }
 
 // ---------- 設定面板狀態 ----------
@@ -555,9 +567,11 @@ function learnGroupAndMember(src) {
   // 時間只記到聊天室一層（每個成員一筆會把屬性塞爆 9KB 上限，
   // 之後每次寫入都丟例外、學習全停）。
   const learnedAt = jsonProp('LEARNED_AT', {});
-  const stale = function () { return !learnedAt[chatId] || Date.now() - learnedAt[chatId] > 30 * 86400000; };
-  function markLearned() {
-    learnedAt[chatId] = Date.now();
+  // 群組名和每個成員分開計時：共用一個時間的話，群裡每個月有新人說話
+  // 就刷新計時，舊成員和群組的名字永遠不會更新。
+  const stale = function (key) { return !learnedAt[key] || Date.now() - learnedAt[key] > 30 * 86400000; };
+  function markLearned(key) {
+    learnedAt[key] = Date.now();
     const json = JSON.stringify(learnedAt);
     if (fitsProp(json)) { try { setProp('LEARNED_AT', json); } catch (e) {} }
   }
@@ -569,14 +583,17 @@ function learnGroupAndMember(src) {
     // 形狀不對（手動改壞成字串/陣列）時寫入會默默失效、每則訊息都重抓；
     // 當成空的重新學，寫回去就修好了。
     if (!names || typeof names !== 'object' || Array.isArray(names)) names = {};
-    if ((!names[chatId] || stale()) && !recentlyFailed('g:' + chatId)) {
-      const g = lineGet(kind + '/' + encodeURIComponent(chatId) + '/summary', token);
+    if ((!names[chatId] || stale(chatId)) && !recentlyFailed('g:' + chatId)) {
+      // LINE 沒有 room summary 接口（只有 group summary 和 room member）：
+      // room 直接用預設名字登記，面板才管得到它的名單。
+      const g = kind === 'room' ? { groupName: names[chatId] || '多人聊天室' }
+        : lineGet(kind + '/' + encodeURIComponent(chatId) + '/summary', token);
       if (g && g.groupName) {
         names[chatId] = g.groupName;
         const json = JSON.stringify(names);
         if (fitsProp(json)) {
           setProp('GROUP_NAMES', json);
-          markLearned();
+          markLearned(chatId);
         } else {
           console.log('群組名單太大了，不再學習新群組（' + json.length + ' 字）');
           learnFailed('g:' + chatId);
@@ -589,14 +606,14 @@ function learnGroupAndMember(src) {
       const key = 'GROUP_MEMBERS_' + chatId;
       let members = jsonProp(key, {});
       if (!members || typeof members !== 'object' || Array.isArray(members)) members = {};
-      if ((!members[src.userId] || stale()) && !recentlyFailed('m:' + chatId + ':' + src.userId)) {
+      if ((!members[src.userId] || stale(chatId + ':' + src.userId)) && !recentlyFailed('m:' + chatId + ':' + src.userId)) {
         const m = lineGet(kind + '/' + encodeURIComponent(chatId) + '/member/' + encodeURIComponent(src.userId), token);
         if (m && m.displayName) {
           members[src.userId] = m.displayName;
           const json = JSON.stringify(members);
           if (fitsProp(json)) {
             setProp(key, json);
-            markLearned();
+            markLearned(chatId + ':' + src.userId);
           } else {
             console.log('成員名單太大了，不再學習新成員（' + json.length + ' 字）');
             learnFailed('m:' + chatId + ':' + src.userId);
@@ -647,6 +664,9 @@ function isAllowed(groupId, userId) {
 }
 
 function setAllowed(groupId, userId, on) {
+  return withLock(function () { setAllowedInner(groupId, userId, on); }, true);
+}
+function setAllowedInner(groupId, userId, on) {
   let map = allowMap(groupId);
   // 名單損壞時 allowMap 回 {}（全部關），跟「還沒建立」分不出來；
   // 擁有者手動修的時候要跟第一次建立一樣先把已知成員設為開，
@@ -668,6 +688,9 @@ function setAllowed(groupId, userId, on) {
 }
 
 function setAllAllowed(groupId, on) {
+  return withLock(function () { setAllAllowedInner(groupId, on); }, true);
+}
+function setAllAllowedInner(groupId, on) {
   if (on) {
     // 全部開啟 = 刪掉名單：沒名單就是全部人都可以，包含之後新加入的。
     // 以前只把已知成員寫進名單，新成員默默是關的，跟「全部」不符。
@@ -1325,18 +1348,18 @@ function doPost(e) {
   try {
     // Apps Script 的 doPost 看不到 HTTP header，無法驗 LINE 簽名，
     // 改用 webhook URL 後面的 ?token=... 驗證（在 LINE Console 設定 webhook 時加上）。
-    const needToken = prop('WEBHOOK_TOKEN', '');
+    const needToken = propTrim('WEBHOOK_TOKEN', '');
     if (!needToken) {
       // 沒設 token 就等於沒上鎖：知道 /exec 網址的人都能偽造 webhook，
-      // 燒 Gemini 額度、往群組裡回話。現有部署沒設也能跑，所以只警告、不擋。
-      console.log('警告：未設定 WEBHOOK_TOKEN，webhook 沒有驗證，任何人都能偽造呼叫。請在設定裡加上。');
+      // 認領擁有者、偽造按鈕、燒 Gemini 和推播額度。直接拒絕所有事件，
+      // ?setup 頁會顯示這一項沒設，照 README 補上就好。
+      console.log('未設定 WEBHOOK_TOKEN，拒絕所有 webhook 事件。請在指令碼屬性加上，並把 ?token= 加到 LINE 的 webhook 網址。');
+      return textOut('forbidden');
     }
-    if (needToken) {
-      const got = (e && e.parameter && e.parameter.token) || '';
-      if (got !== needToken) {
-        console.log('webhook token 不符，拒絕');
-        return textOut('forbidden');
-      }
+    const got = (e && e.parameter && e.parameter.token) || '';
+    if (got !== needToken) {
+      console.log('webhook token 不符，拒絕');
+      return textOut('forbidden');
     }
     const data = JSON.parse(body);
     pingOnActivity();
@@ -1385,7 +1408,7 @@ function rememberMessageInner(chatId, msg, senderName, s) {
     list.push({
       id: msg.id,
       type: msg.type,
-      text: (msg.text || '').slice(0, 8000),
+      text: safeSlice(msg.text || '', 8000),
       sender: senderName || '',
       t: now
     });
@@ -1395,7 +1418,14 @@ function rememberMessageInner(chatId, msg, senderName, s) {
     let total = 0;
     list.forEach(function (m) { total += (m.text || '').length; });
     while (list.length > 1 && total > 20000) { total -= (list[0].text || '').length; list.shift(); }
-    cache.put(key, JSON.stringify(list), Math.min(maxAge / 1000, 21600));
+    // 字數上限擋不住 JSON 跳脫膨脹（控制字元變 \uXXXX 六倍）：cache 一格
+    // 100KB，超了整格寫不進去、舊清單默默留著。用位元組數再丟一次。
+    let json = JSON.stringify(list);
+    while (list.length > 1 && Utilities.newBlob(json).getBytes().length > 95000) {
+      list.shift();
+      json = JSON.stringify(list);
+    }
+    cache.put(key, json, Math.min(maxAge / 1000, 21600));
   } catch (err) {
     console.log('記最近訊息失敗: ' + err);
   }
@@ -1427,7 +1457,14 @@ function handleEvent(ev) {
   } catch (e) {
     console.log('handleEvent 失敗: ' + e);
     try {
-      if (ev && ev.replyToken) replyLine(ev.replyToken, '查核服務出錯了，晚點再試。', settings());
+      // 只回本來就要回的事件（訊息/按鈕/加入/加好友）；leave 這種
+      // 不該回的事件出錯不要往群組裡丟錯誤訊息。慢路徑出錯時
+      // replyToken 可能已過期，要有推送退路。
+      if (ev && ev.replyToken && (ev.type === 'message' || ev.type === 'postback' || ev.type === 'join' || ev.type === 'follow')) {
+        const src = ev.source || {};
+        const pushTo = src.type === 'group' ? src.groupId : (src.type === 'room' ? src.roomId : src.userId);
+        replyOrPush(ev.replyToken, '查核服務出錯了，晚點再試。', settings(), pushTo);
+      }
     } catch (e2) {
       console.log('出錯回覆也失敗: ' + e2);
     }
@@ -1455,8 +1492,9 @@ function handleEventInner(ev) {
     }
     cache.put(evtKey, 'processing:' + Date.now(), 600);
     return false;
-  });
-  if (duplicate) return;
+  }, true);
+  // 拿不到鎖（undefined）就當重複跳過：照跑會跟原執行同時查核、回兩次。
+  if (duplicate !== false) return;
 
   // 按鈕（postback）事件：設定面板的操作
   if (ev.type === 'postback') {
@@ -1466,6 +1504,9 @@ function handleEventInner(ev) {
   // 加入群組時打招呼，讓大家知道機器人來了（join 事件有 replyToken，可以回覆）
   // 主動監控關掉時，打招呼要說清楚：只接受手動觸發，不要承諾會自動查核。
   if (ev.type === 'join') {
+    // 加入當下就學群組：擁有者才能在有人說話前先到面板設名單，
+    // 不然第一則轉發就先被自動查核了。
+    learnGroupAndMember(ev.source || {});
     const s = settings();
     replyLine(token, s.autoCheck ? JOIN_HELLO : JOIN_HELLO_MANUAL, s);
     return;
@@ -1492,13 +1533,17 @@ function handleEventInner(ev) {
   if (isGroup && src.userId) {
     senderName = (jsonProp('GROUP_MEMBERS_' + groupId, {})[src.userId]) || '';
   }
-  if (msg.type === 'text' || msg.type === 'image' || msg.type === 'video') rememberMessage(chatId, msg, senderName, s);
+  // 記住這則訊息要在回覆指定查核「之後」：先記的話，清單滿的時候
+  // 這則回覆會把被回覆的那則擠掉，查不到還說找不到。
 
   if (msg.type === 'text') {
-    const text = (msg.text || '').trim();
+    // mention 的 index 是對原始文字算的：先拿掉 @ 再 trim，
+    // 不然開頭有空白時會切錯位置。
+    const text = stripSelfMention(msg, msg.text || '').trim();
 
     // 設定面板：1:1 裡整則訊息只有「設定 / setting / settings」才開
     if (!isGroup && isPanelTrigger(text)) {
+      rememberMessage(chatId, msg, senderName, s);
       if (!claimOwner(src.userId)) {
         replyLine(token, '設定只有擁有者可以使用。', s);
         return;
@@ -1509,13 +1554,16 @@ function handleEventInner(ev) {
     }
 
     // 擁有者在 1:1 的面板操作（直接指令或接續輸入）
-    if (!isGroup && isOwner(src.userId, s)) {
-      if (handlePanelText(token, text, src.userId, s)) return;
+    if (!isGroup && isOwner(src.userId, s) && !(msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers)))) {
+      // 回覆指定查核不能被面板等輸入狀態吃掉：按了更改提示詞又回覆
+      // 謠言 @ 機器人，面板會把「@Bot」存成新提示詞。引用查核優先。
+      if (handlePanelText(token, text, src.userId, s)) { rememberMessage(chatId, msg, senderName, s); return; }
     }
 
     // 回覆指定查核：回覆某則訊息並 @ 機器人或打觸發詞，查被回覆的那則，不是回覆本身
     if (msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers))) {
       const target = findRecentMessage(chatId, msg.quotedMessageId, s);
+      rememberMessage(chatId, msg, senderName, s);
       if (!target) {
         replyLine(token, '找不到被回覆的那則訊息（只記得最近 ' + (s.rememberHours || 6) + ' 小時的文字、圖片和影片），請把文字複製給我。', s);
         return;
@@ -1540,7 +1588,7 @@ function handleEventInner(ev) {
       // 使用者回覆時打的問題要一起送去查核，不能丟掉只查被回覆的內容：
       // 「查 這張圖說的藥真的有效嗎」問的是藥，不是泛泛查核整張圖。
       // @ 機器人的那段字要拿掉，只留使用者自己打的話。
-      let userWords = stripTrigger(stripSelfMention(msg, text).trim(), s.triggers);
+      let userWords = stripTrigger(text, s.triggers);
       if (target.type === 'image') {
         const img = downloadLineImage(target.id);
         if (!img.ok) {
@@ -1574,9 +1622,10 @@ function handleEventInner(ev) {
       return;
     }
 
+    rememberMessage(chatId, msg, senderName, s);
     if (!shouldAnswer(msg, text, isGroup, s, src)) return;
 
-    const question = stripTrigger(stripSelfMention(msg, text).trim(), s.triggers);
+    const question = stripTrigger(text, s.triggers);
     if (!question || /^(help|說明|用法|hi|hello|你好)$/i.test(question)) {
       // 群組裡不在自動查核名單的人打一個「查」就能刷用法說明：
       // 用法回覆只給 1:1 和名單內的人，查核本身的手動觸發不受影響。
@@ -1615,6 +1664,7 @@ function handleEventInner(ev) {
   }
 
   if (msg.type === 'image') {
+    rememberMessage(chatId, msg, senderName, s);
     // 有字圖片：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
     // 1:1 關著要明講，家人傳圖進來不能只收到沉默；群組自動路徑保持安靜。
     if (!s.image) { if (!isGroup) replyLine(token, '圖片查核目前是關的（擁有者可以在設定面板打開）。', s); return; }
@@ -1623,7 +1673,7 @@ function handleEventInner(ev) {
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const img = downloadLineImage(msg.id);
     if (!img.ok) {
-      replyLine(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s);
+      replyOrPush(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s, isGroup ? groupId : src.userId);
       return;
     }
     const answer = askGemini('請查核這張圖片裡的內容。', { mimeType: 'image/jpeg', data: img.data }, s);
@@ -1632,6 +1682,7 @@ function handleEventInner(ev) {
   }
 
   if (msg.type === 'video') {
+    rememberMessage(chatId, msg, senderName, s);
     // 影片檔案：1:1 和群組用同一個開關；群組還要看這個人在不在自動查核名單
     if (!s.video) { if (!isGroup) replyLine(token, '影片查核目前是關的（擁有者可以在設定面板打開）。', s); return; }
     if (isGroup && !isAllowed(groupId, src.userId)) return;
@@ -1663,9 +1714,21 @@ function isMentioned(msg) {
   return mentionees.some(function (m) { return m.isSelf; });
 }
 
+// 「查」開頭的日常詞不是觸發：查理說、查詢結果、查核報告、查到了。
+// 觸發詞後面直接黏著這些字的是普通聊天，不能觸發也不能被切掉第一個字。
+const TRIGGER_FALSE_FRIENDS = ['查理', '查詢', '查核', '查到', '查證', '查看', '查找', '查出', '查明', '查閱', '查帳', '查字典', '查房', '查稅', '查緝', '查封', '查扣', '查辦', '查處', '查獲', '查驗', '查收', '查訪', '查探', '查究', '查考', '查對', '查點', '查數', '查票', '查車', '查水表'];
 function startsWithTrigger(text, triggers) {
-  const lower = (text || '').toLowerCase();
-  return triggers.some(function (t) { return lower.indexOf(t.toLowerCase()) === 0; });
+  const t = text || '';
+  const lower = t.toLowerCase();
+  return triggers.some(function (tr) {
+    if (lower.indexOf(tr.toLowerCase()) !== 0) return false;
+    const rest = t.slice(tr.length);
+    // 英文觸發詞後面黏著英文字母是別的單字（?factory、?checkout）。
+    if (/[a-z]$/i.test(tr) && /^[a-z]/i.test(rest)) return false;
+    // 單字觸發詞「查」黏著日常詞開頭不算；查一下/幫我查這種長觸發詞照舊。
+    if (tr === '查' && TRIGGER_FALSE_FRIENDS.some(function (w) { return t.indexOf(w) === 0; })) return false;
+    return true;
+  });
 }
 
 // 觸發詞 + 空格 + 內容 = 查核問題（「查 台積電...」）。
@@ -1705,7 +1768,7 @@ function stripTrigger(text, triggers) {
   const t = text || '';
   let best = '';
   (triggers || []).forEach(function (tr) {
-    if (tr && tr.length > best.length && t.toLowerCase().indexOf(tr.toLowerCase()) === 0) best = tr;
+    if (tr && tr.length > best.length && startsWithTrigger(t, [tr])) best = tr;
   });
   if (!best) return t;
   // 去掉觸發詞後沒剩字（整則訊息只有「查」）：回空字串，呼叫端會回用法說明，
@@ -1837,7 +1900,7 @@ function handlePostback(ev) {
   const cache = CacheService.getScriptCache();
   const pbKey = 'pb:' + userId + ':' + data;
   if (cache.get(pbKey)) return;
-  cache.put(pbKey, '1', 10);
+  cache.put(pbKey, '1', 2); // 只擋連點兩下；10 秒會擋住正常來回操作（回設定、切回來）
   // 按了按鈕就表示換操作了，取消進行中的文字輸入
   clearPanelState(userId);
 

@@ -403,7 +403,7 @@ t('13. image download failure -> retry message', () => {
 t('14. doPost logs Bot version 1.3.16', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
-  e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
+  e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
   assert(e.logs.some(l => l.indexOf('Bot version: 1.3.16') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
@@ -1004,8 +1004,9 @@ t('68. ensureMonthlyTrigger does nothing when the trigger exists', () => {
 
 t('69. doPost does NOT touch triggers; opening the panel creates it', () => {
   const e = fresh();
+  e.props.set('WEBHOOK_TOKEN', 'tok');
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
-  e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
+  e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
   eq(e.triggers.length, 0, 'no trigger from a message');
   eq(e.replies.length, 1, 'bot still replied');
   e.sb.panelFlex(e.sb.settings());
@@ -2779,14 +2780,14 @@ t('197. link with trailing ascii punctuation (!, ), .) is stripped', () => {
   assert(calls[0].url === 'https://example.com/article', 'punctuation stripped: ' + calls[0].url);
 });
 
-t('198. doPost without WEBHOOK_TOKEN logs a warning but still serves', () => {
+t('198. doPost without WEBHOOK_TOKEN rejects all events (fail closed)', () => {
   const e = fresh();
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) } });
   assert(e.logs.some(l => l.indexOf('WEBHOOK_TOKEN') !== -1), 'warning logged: ' + e.logs.join(' / '));
-  eq(e.replies.length, 1, 'still serves the message');
+  eq(e.replies.length, 0, 'rejects the message');
 });
 
 t('199. doPost with WEBHOOK_TOKEN set logs no warning', () => {
@@ -3349,12 +3350,11 @@ t('244. REMEMBER_COUNT=5 forgets the oldest message', () => {
   e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm4', type: 'text', text: '聽說薑可以治頭痛' } }));
   e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm5', type: 'text', text: '聽說醋可以治腳氣' } }));
   eq(e.replies.length, 0, 'short texts not auto-checked');
-  // 回覆本身也會被記住、佔一格：m6 進來後 m1 被推出去，m5 還在。
+  // 查被回覆的訊息要在記住回覆本身之前：清單滿時回覆不能把目標擠掉。
   e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm6', type: 'text', text: '查', quotedMessageId: 'm1' } }));
-  assert(replyTexts(e)[0].indexOf('找不到被回覆的那則訊息') !== -1, 'oldest forgotten: ' + replyTexts(e)[0]);
-  eq(geminiCalls(e).length, 0, 'no Gemini call for forgotten message');
+  eq(geminiCalls(e).length, 1, 'oldest still found at quote time');
   e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm7', type: 'text', text: '查', quotedMessageId: 'm5' } }));
-  eq(geminiCalls(e).length, 1, 'newest still remembered');
+  eq(geminiCalls(e).length, 2, 'newest still remembered');
 });
 
 t('245. findRecentMessage ignores messages older than the hour limit', () => {
@@ -4255,6 +4255,31 @@ t('326. ensureWatchdogTrigger keeps the new trigger (uniqueId compare, not objec
   const wd = e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck');
   eq(wd.length, 1, 'new trigger survives rebuild');
   eq(wd[0].minutes, 15, 'at 15 minutes');
+});
+
+t('327. trigger false friends: 查理說/查詢結果 do not trigger, 查 glued question does', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.sb.handleEvent(groupEv({ text: '查理說這個藥很好' }));
+  e.sb.handleEvent(groupEv({ text: '查詢結果顯示正常' }));
+  e.sb.handleEvent(groupEv({ text: '?factory tour' }));
+  eq(geminiCalls(e).length, 0, 'ordinary chat not checked');
+  e.sb.handleEvent(groupEv({ text: '查吃大蒜治百病是真的嗎' }));
+  eq(geminiCalls(e).length, 1, 'glued trigger question checked');
+});
+
+t('328. quoted check escapes panel await state, prompt not overwritten', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.sb.handleEvent(msgEv({ message: { id: 'q1', type: 'text', text: '聽說吃大蒜治百病' } }));
+  e.props.set('PANEL_Uowner', JSON.stringify({ step: 'await_prompt', ts: Date.now() }));
+  const before = geminiCalls(e).length;
+  e.sb.handleEvent(msgEv({ message: { id: 'q2', type: 'text', text: '查', quotedMessageId: 'q1' } }));
+  assert(geminiCalls(e).length > before, 'quoted check ran');
+  eq(e.props.get('SYSTEM_PROMPT') || '', '', 'prompt not overwritten');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
