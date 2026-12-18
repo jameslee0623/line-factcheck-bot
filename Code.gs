@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.31';
+const SCRIPT_VERSION = '1.3.32';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -1074,7 +1074,7 @@ function fetchYouTubeTranscript(url) {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify({ context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38' } }, videoId: id }),
-      muteHttpExceptions: true, timeoutSeconds: 45
+      muteHttpExceptions: true, timeoutSeconds: LINK_DEADLINE ? Math.max(1, Math.min(45, Math.ceil((LINK_DEADLINE - Date.now()) / 1000))) : 45
     });
     if (res.getResponseCode() === 200) {
       try { if (res.getContent().length <= 3000000) player = JSON.parse(res.getContentText()); } catch (e) { player = null; }
@@ -1241,7 +1241,7 @@ function linkEnrichment(url, s, messageText) {
   // 只看開頭：文章中段提到這些詞是內容，不是牆。
   if (page && page.length < 1500 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
-  if (page && page.length < 100 && /loading|載入中|please wait|enable javascript/i.test(page)) page = ''; // 只有導覽/Loading 的空殼不是文章
+  if (page && page.length < 100 && /\bloading\b|載入中|please wait|enable javascript/i.test(page)) page = ''; // 只有導覽/Loading 的空殼不是文章
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
@@ -1683,7 +1683,7 @@ function exaSearch(query, s) {
       contentType: 'application/json',
       headers: { 'x-api-key': key },
       payload: JSON.stringify({ query: safeSlice(query, max), type: 'auto', numResults: Math.min(20, Math.max(SEARCH_MAX_RESULTS, ((s && s.maxSources) || 8) * 2)), userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
-      muteHttpExceptions: true, timeoutSeconds: GEMINI_DEADLINE ? Math.max(1, Math.min(30, Math.ceil((GEMINI_DEADLINE - Date.now()) / 1000) - 75)) : 30
+      muteHttpExceptions: true, timeoutSeconds: Math.max(1, Math.min(30, Math.ceil(((GEMINI_DEADLINE || ((BATCH_START || Date.now()) + 330000)) - Date.now()) / 1000) - 75))
     });
     if (res.getResponseCode() !== 200) {
       console.log('Exa 搜尋失敗: ' + res.getResponseCode());
@@ -1839,14 +1839,18 @@ function isVideoUrl(url) {
   if (hostMatches(host, 'youtu.be')) return path.length > 1;
   if (hostMatches(host, 'fb.watch')) return path.length > 1;
   if (hostMatches(host, 'vm.tiktok.com') || hostMatches(host, 'vt.tiktok.com')) return path.length > 1;
-  if (['b23.tv','dai.ly','twitch.tv','rumble.com','streamable.com','nicovideo.jp','bilibili.com'].some(function (h) { return hostMatches(host, h); })) return path.length > 1;
+  if (['b23.tv','dai.ly','streamable.com'].some(function (h) { return hostMatches(host, h); })) return path.length > 1;
+  if (hostMatches(host, 'twitch.tv')) return /^\/(videos\/\d+|[^/]+)$/.test(path) && !/^\/(about|directory|settings)$/.test(path);
+  if (hostMatches(host, 'rumble.com')) return /^\/v[a-z0-9]+-/i.test(path);
+  if (hostMatches(host, 'nicovideo.jp')) return /^\/watch\//.test(path);
+  if (/\.(mp4|mov|webm|mkv|avi)$/i.test(path)) return true;
   // TikTok/Vimeo 看路徑：個人頁、關於頁不是影片，不能整個主機都擋。
   if (hostMatches(host, 'tiktok.com')) return path.indexOf('/video/') !== -1 || /^\/@[^/]+\/video\//.test(path) || path.indexOf('/t/') === 0;
   if (hostMatches(host, 'vimeo.com') || hostMatches(host, 'player.vimeo.com')) return /^\/(video\/)?\d+/.test(path);
   if (hostMatches(host, 'youtube.com') || hostMatches(host, 'youtube-nocookie.com')) return /^\/(watch|shorts|embed|live|v)(\/|$|\?)/.test(path);
   if (hostMatches(host, 'facebook.com') || hostMatches(host, 'fb.com')) return /^\/(watch|reels?|videos|share\/v|share\/r)(\/|$)/.test(path) || /^\/[^/]+\/videos\//.test(path);
   if (hostMatches(host, 'instagram.com')) return /^\/(reel|reels|tv)(\/|$)/.test(path);
-  if (hostMatches(host, 'bilibili.com')) return /^\/video\//.test(path);
+  if (hostMatches(host, 'bilibili.com')) return /^\/(video|bangumi)\//.test(path) || host === 'live.bilibili.com';
   if (hostMatches(host, 'dailymotion.com')) return /^\/video\//.test(path);
   if (hostMatches(host, 'x.com') || hostMatches(host, 'twitter.com')) return false; // status 可能是純文字貼文，不能當影片擋掉
   return false;
@@ -1933,7 +1937,7 @@ function doPost(e) {
           (startsWithTrigger(t, settings().triggers) || firstUrl(t))) return false; // 會被當查核，不跳隊
       return isPanelTrigger(t) || (t === '取消' && step) || t === '群組' || t === '提示詞' || /^字數\s+\d+$/.test(t) || !!step;
     };
-    const priority = events.map(function (ev) { return ev.type === 'postback' || isOwnerDm(ev); });
+    const priority = events.map(function (ev) { return ev.type === 'postback' || ev.type === 'join' || ev.type === 'follow' || isOwnerDm(ev); });
     events.forEach(function (ev, i) { if (priority[i]) handleEvent(ev); });
     events.forEach(function (ev, i) { if (!priority[i]) handleEvent(ev); });
   } catch (err) {
@@ -2398,7 +2402,7 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   const urls = text.replace(/https?：\/\//gi, function (m) { return m.replace('：', ':'); }).match(/https?:\/\/[^\s]+/gi) || [];
   for (let i = 0; i < urls.length; i++) {
     const u = cleanUrl(urls[i]);
-    if (u && (!isVideoUrl(u) || isYouTubeUrl(u))) return true;
+    if (u && ((isYouTubeUrl(u) && youtubeVideoId(u)) || (!isVideoUrl(u) && !hostMatches(hostOf(u), 'youtube.com') && !hostMatches(hostOf(u), 'youtu.be')))) return true;
   }
   return false;
 }
@@ -3715,9 +3719,8 @@ function askGemini(question, media, s, searchQuery) {
     (items || []).forEach(function (it, i) {
       // grounding 標題裡的網域才是真來源（url 是 Google 轉址）：全部網域
       // 形式都要查，含 punycode/中文 TLD/尾點，只查第一個 ASCII 會被繞過。
-      const titleDomains = ((it.title || '').toLowerCase().match(/[a-z0-9\u00a0-\uffff-]+(?:\.[a-z0-9\u00a0-\uffff-]+)+/g) || [])
-        .map(function (d) { return d.replace(/\.+$/, ''); })
-        .filter(function (d) { return /\.[a-z0-9\u00a0-\uffff-]{2,}$/.test(d); });
+      const titleDomains = ((it.title || '').toLowerCase().match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) || [])
+        .filter(function (d) { return /\.[a-z]{2,}$/.test(d) && !/^\d+(\.\d+)+$/.test(d); });
       const titleBlocked = titleDomains.some(function (d) { return isBlockedSource('https://' + d); });
       if (isDenylisted(it.url) || titleDomains.some(function (d) { return isDenylisted('https://' + d); })) { filteredCount++; return; }
       if (!isChinaTopic(question.slice(0, 2000)) && !isChinaTopic(queryText.slice(0, 2000)) &&
@@ -3742,6 +3745,17 @@ function askGemini(question, media, s, searchQuery) {
     return { items: ranked.map(function (x) { return x.it; }), indexMap: newMap, filtered: filteredCount };
   }
   function finishAnswer(text, items, indexMap) {
+    if (items && items.length > s.maxSources && indexMap) {
+      const cited = {};
+      (String(text).match(/\[(\d+)\]/g) || []).forEach(function (m) { const n = indexMap[parseInt(m.slice(1), 10)]; if (n) cited[n] = true; });
+      const order = items.map(function (it, i) { return i; }).sort(function (a, b) {
+        return (cited[b + 1] ? 1 : 0) - (cited[a + 1] ? 1 : 0) || a - b;
+      });
+      const newMap = {};
+      Object.keys(indexMap).forEach(function (oi) { newMap[oi] = order.indexOf(indexMap[oi] - 1) + 1; });
+      items = order.map(function (i) { return items[i]; });
+      indexMap = newMap;
+    }
     let out = attachSources(text, items, s.maxSources, s.showSources, indexMap);
     if (allFiltered && out && out.indexOf('證據不足') === -1) out += '\n\n（即時搜尋找到的來源全部被過濾掉了，這次沒有可用來源，證據不足。）';
     // 剝完編號/清單變空字串的回答不能送：LINE 會拒絕空訊息，使用者什麼都收不到。
