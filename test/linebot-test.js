@@ -4249,6 +4249,7 @@ t('325. activity ping: throttled, needs key', () => {
   const e = fresh();
   e.props.set('GEMINI_API_KEY', 'test-key');
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.props.set('WATCHDOG_LAST_OK', new Date().toISOString());
   e.sb.pingOnActivity();
   e.sb.pingOnActivity();
   eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'throttled to once');
