@@ -1033,9 +1033,9 @@ function pickCaptionTrack(tracks) {
     const lang = (t.languageCode || '').toLowerCase();
     let sc = 0;
     if (/^(zh|cmn)/.test(lang)) sc += 100;
-    else if (/^yue/.test(lang)) sc += 60; // 粵語人工字幕也不能贏國語自動字幕
+    else if (/^yue/.test(lang)) sc += 40; // 粵語人工字幕（40+30）也不能贏國語自動字幕（100）
     else if (lang.indexOf('en') === 0) sc += 50;
-    if (/hant|-tw|-hk|-mo/.test(lang)) sc += 20;
+    if (/^(zh|cmn)/.test(lang) && /hant|-tw|-hk|-mo/.test(lang)) sc += 20;
     if (t.kind !== 'asr') sc += 30; // 人工字幕準確度優先於繁簡
     return sc;
   }
@@ -1156,8 +1156,7 @@ function sourceTier(url) {
   // 官方和學術網域後綴：.gov、.gov.tw、.edu、.edu.tw、.ac.uk 等。
   // .ac. 要在結尾（.ac.加兩碼國別）才算學術網域，
   // 不然 fake.ac.evil.com 這種假網域也會被標成官方來源。
-  if (host.slice(-4) === '.gov' || host.slice(-7) === '.gov.tw' ||
-      host.slice(-4) === '.edu' || host.slice(-7) === '.edu.tw' ||
+  if (/\.(gov|edu)(\.(?!cn$|ir$)[a-z]{2})?$/.test(host) ||
       /\.ac\.(?!cn$|ir$)[a-z]{2}$/.test(host)) return 1; // .ac.cn/.ac.ir 不算權威，跟 .cn 立場一致
   return 3;
 }
@@ -1176,13 +1175,13 @@ function sourceTierLabel(url) {
 // 訊息沒提到中國時，不用 .cn 來源：它們受中國政府管制，不是獨立查核的好來源。
 // 但 .cn 規則抓不到 .com 的官媒，所以新華社、央視、中新社、環球網要另外列。
 // 訊息提到中國時才用 .cn 來源——那時它們才是第一手資料。
-const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com', 'chinadaily.com', 'chinadailyhk.com', 'chinadailyasia.com', 'cri.cn', 'people.com.cn']; // 後兩個是香港官媒文匯報/大公報，不是 .cn，.cn 規則抓不到
+const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com', 'chinadaily.com', 'chinadailyhk.com', 'chinadailyasia.com', 'cri.cn', 'people.com.cn']; // 文匯報/大公報等香港官媒不是 .cn，.cn 規則抓不到
 function isChinaTopic(text) {
   // 先拿掉台灣本地同名詞：香港腳、中國信託、中國醫藥大學、上海商銀、
   // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
   const t = String(text || '')
-    .replace(/香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣/g, '');
-  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|中美|港版國安法|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军/.test(t);
+    .replace(/香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|中美洲/g, '');
+  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军/.test(t);
 }
 function isBlockedSource(url) {
   const host = hostOf(url);
@@ -1190,7 +1189,7 @@ function isBlockedSource(url) {
   // .cn 和它的 punycode 形式（.中国 xn--fiqs8s、.中國 xn--fiqz9s）都算。
   if (host.slice(-3) === '.cn' || host === 'cn' ||
       host.slice(-11) === '.xn--fiqs8s' || host.slice(-11) === '.xn--fiqz9s' ||
-      host.slice(-7) === '.中国' || host.slice(-7) === '.中國') return true;
+      host.slice(-3) === '.中国' || host.slice(-3) === '.中國') return true;
   return BLOCKED_DOMAINS.some(function (d) { return hostMatches(host, d); });
 }
 
@@ -1273,7 +1272,7 @@ function updateCredibilityListsInner() {
   let cred1Ok = false, ubOk = false, farmOk = false;
   // 網域正規化：www. 開頭的存進去永遠比對不到（hostOf 會把 www. 拿掉）；
   // 共用主機的母網域（pixnet.net 這種）存進去會把底下所有網站都擋掉。
-  function addDomain(d) {
+  function addDomain(d, seen) {
     d = String(d || '').toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
     // 形狀驗證：含 ; , : / 空白的條目會弄壞壓縮格式（整組網域默默消失）
     // 或永遠比對不到。不是合法網域形狀就丟掉。回傳有沒有真的存進去，
@@ -1289,6 +1288,8 @@ function updateCredibilityListsInner() {
         d === 'pages.dev' || d === 'netlify.app' || d === 'vercel.app' || d === 'web.app' ||
         d === 'firebaseapp.com' || d === 'notion.site' || d === 'wixsite.com' ||
         d === 'youtu.be' || d === 'x.com' || d === 'twitter.com' || d === 'google.com' ||
+        d === 'weebly.com' || d === 'jimdosite.com' || d === 'squarespace.com' || d === 'godaddysites.com' ||
+        d === 'tistory.com' || d === 'rentry.co' || d === 'blogger.com' || d === 'hatenablog.com' ||
         /^blogspot\.[a-z.]+$/.test(d) || /^(cn|br|kr|hu|jp|se|no|dk|fi|at|be|ch|it|nl|pl|ru|es|tr|uk|us|eu|de|co|me|idv|game|club|ebiz|com|org|net|gov|edu|mil|info|asn|nhs|ac|sch)\.(com|tw|uk|au)$/.test(d)) return false;
     // 官方/學術和可信度名單裡的網域不能進黑名單：上游一筆錯誤就會
     // 把整個政府或主流媒體擋掉，而且往上比對會連子網域一起擋。
@@ -1301,17 +1302,23 @@ function updateCredibilityListsInner() {
     // co.com/uk.com/idv.tw/game.tw/nhs.uk 這類公共後綴：存了會擋掉底下全部。
     if (/^(co|uk|us|eu|de|jp)\.com$/.test(d) || /^(idv|game|club|ebiz|com|org|net|gov|edu|mil|info)\.tw$/.test(d) ||
         /^(nhs|me|org|co|ac|gov|sch)\.uk$/.test(d)) return false;
-    if (found[d]) return false; // 重複不計數：來源計數只算唯一網域，縮水保護才不會被重複灌水凍結
     found[d] = true;
+    // 來源計數算該來源自己的唯一網域：跟別的來源重疊不該讓它看起來縮水，
+    // 同一來源內重複也不該灌水凍結更新。
+    if (seen) {
+      if (seen[d]) return false;
+      seen[d] = true;
+    }
     return true;
   }
   try {
     const res = UrlFetchApp.fetch(CRED1_URL, { muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
       const data = JSON.parse(res.getContentText());
+      const credSeen = {};
       Object.keys(data).forEach(function (d) {
         const entry = data[d] || {};
-        if (typeof entry.s === 'number' && entry.s <= 0.50 && addDomain(d)) cred1n++;
+        if (typeof entry.s === 'number' && entry.s <= 0.50 && addDomain(d, credSeen)) cred1n++;
       });
       cred1Ok = true;
     } else {
@@ -1323,9 +1330,10 @@ function updateCredibilityListsInner() {
   try {
     const res = UrlFetchApp.fetch(UBLACKLIST_URL, { muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
+      const ubSeen = {};
       res.getContentText().split('\n').forEach(function (line) {
         const m = line.trim().toLowerCase().match(/^\*:\/\/(\*\.)?([a-z0-9.-]+)\/?\*?$/);
-        if (m && addDomain(m[2])) ubn++;
+        if (m && addDomain(m[2], ubSeen)) ubn++;
       });
       ubOk = true;
     } else {
@@ -1337,7 +1345,8 @@ function updateCredibilityListsInner() {
   try {
     const res = UrlFetchApp.fetch(TERMINATOR_URL, { muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
-      parseTerminatorList(res.getContentText()).forEach(function (d) { if (addDomain(d)) farmn++; });
+      const farmSeen = {};
+      parseTerminatorList(res.getContentText()).forEach(function (d) { if (addDomain(d, farmSeen)) farmn++; });
       farmOk = true;
     } else {
       console.log('內容農場清單下載失敗: ' + res.getResponseCode());
@@ -1442,7 +1451,7 @@ function getDenylist() {
   const map = {};
   // 格子數上限：450000/8000 約 57 格。DENY_COUNT 被改壞成大數字時
   // 不能讓每則訊息都跑幾萬次 getProperty 逾時。
-  let count = (meta.count > 0 ? meta.count : parseInt(props.getProperty('DENY_COUNT') || '0', 10)) || 0;
+  let count = Math.max(meta.count || 0, parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0); // 寫入中斷時格子比 META 新，讀全部格子不要截斷
   if (count < 0) count = 0;
   if (count > 80) { console.log('DENY_COUNT 異常（' + count + '），只讀前 80 格'); count = 80; }
   const joined = [];
@@ -1453,7 +1462,13 @@ function getDenylist() {
     console.log('警告：不可靠來源名單完整性檢查失敗（長度 ' + text.length + '/' + meta.chars +
       '），名單可能寫到一半被打斷。請在編輯器重跑 updateCredibilityLists。');
   }
-  decodeDenylist(text).forEach(function (d) { if (/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) map[d] = true; });
+  decodeDenylist(text).forEach(function (d) {
+    // 讀的時候再驗一次：舊名單裡的共用主機母網域/政府學術網域不能擋人。
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) return;
+    if (/\.(gov|edu)(\.[a-z]{2})?$/.test(d)) return;
+    if (['pixnet.net','fc2.com','wordpress.com','blogspot.com','github.io','tumblr.com','medium.com','substack.com','youtube.com','facebook.com','pages.dev','netlify.app','vercel.app','web.app','weebly.com','jimdosite.com','squarespace.com','tistory.com','rentry.co'].indexOf(d) !== -1) return;
+    map[d] = true;
+  });
   _denyCache = map;
   _denyCacheUpdated = updated;
   return map;
@@ -1519,18 +1534,27 @@ function exaSearch(query, s) {
       let query = '';
       const qm = r.url.match(/\?([^#]*)/);
       if (qm) query = qm[1].split('&').filter(function (kv) { return !/^(utm_|fbclid|gclid|ref=|output=1|amp)/.test(kv); }).sort().join('&');
-      const dedupeKey = hostOf(r.url) + urlPath(r.url).replace(/\/(amp|amp\/?)$/, '').replace(/\/$/, '') + '?' + query;
+      const dedupeKey = hostOf(r.url) + urlPath(r.url).toLowerCase().replace(/\/(amp|amp\.html?)$/, '').replace(/^\/amp\//, '/').replace(/\/$/, '') + '?' + query;
       const highlights = (Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '')).trim();
-      const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/\s+/g, ' ').trim(), 500);
+      const bodyText = (typeof r.text === 'string' ? r.text : '').replace(/\s+/g, ' ').trim();
+      const content = safeSlice(highlights.length >= 100 || highlights.length >= bodyText.length ? highlights : bodyText, 500); // highlights 是跟問題相關的摘錄，夠長就優先；太短才用內文
       const title = safeSlice((typeof r.title === 'string' ? r.title : '').replace(/\s+/g, ' ').trim(), 200);
       if (!title && !content) return;
       const item = { title: title, url: String(r.url), content: content };
-      if (typeof r.publishedDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(r.publishedDate)) item.date = r.publishedDate.slice(0, 10);
+      if (typeof r.publishedDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(r.publishedDate)) {
+        const d = r.publishedDate.slice(0, 10);
+        const parsed = Date.parse(d);
+        if (!isNaN(parsed) && parsed <= Date.now() + 86400000) item.date = d;
+      }
       if (seenUrls[dedupeKey] !== undefined) {
         // 同一篇文章後面那筆內容更豐富就換掉，不要被只有標題的第一筆擋住。
         const prev = results[seenUrls[dedupeKey]];
-        if (content.length > prev.content.length) results[seenUrls[dedupeKey]] = item;
+        if (content.length > prev.content.length) {
+          if (!item.title && prev.title) item.title = prev.title;
+          if (!item.date && prev.date) item.date = prev.date;
+          results[seenUrls[dedupeKey]] = item;
+        }
         return;
       }
       seenUrls[dedupeKey] = results.length;
@@ -3043,7 +3067,7 @@ function formatSourceList(items) {
   return items.map(function (it, i) {
     // 標題限長、壓一行：超長 SEO 標題會讓來源清單爆掉被截斷切一半。
     const t = safeSlice((it.title || '').replace(/\s+/g, ' ').trim(), 60);
-    return '- ' + (t ? t + '：' : '') + it.url + ' [' + (i + 1) + ']';
+    return '- ' + (isBlockedSource(it.url) ? '【中國官媒／.cn】' : '') + (t ? t + '：' : '') + it.url + ' [' + (i + 1) + ']';
   }).join('\n');
 }
 
@@ -3055,7 +3079,7 @@ function formatSourceList(items) {
 function citationNums(nums) {
   // [1,2]、[1-3]、[1、2]、全形數字/逗號/連字號都展開；解不出來回 null。
   const norm = String(nums).replace(/[０-９]/g, function (ch) { return String(ch.charCodeAt(0) - 0xFF10); })
-    .replace(/[，－–—]/g, function (ch) { return ch === '，' ? ',' : '-'; });
+    .replace(/[，－–—;；\/／~～]/g, function (ch) { return (ch === '，' || ch === ';' || ch === '；' || ch === '/' || ch === '／') ? ',' : '-'; });
   const out = [];
   const parts = norm.split(/[,、]/);
   for (let i = 0; i < parts.length; i++) {
@@ -3075,7 +3099,7 @@ function citationNums(nums) {
 function stripCitationMarkers(text) {
   // 只拿掉像引用編號的（1–20，來源最多 10 則）：[42] 這種可能是
   // 回答內容本身的數字（公車路線、條文編號），不要吃掉。
-  const out = (text || '').replace(/[\[［【]([\d０-９,，、\s\-－–—]+)[\]］】]/g, function (m, nums) {
+  const out = (text || '').replace(/[\[［【]\^?([\d０-９,，、\s\-－–—;；\/／~～]+)[\]］】]/g, function (m, nums) {
     const list = citationNums(nums);
     if (!list) return m;
     if (list.every(function (v) { return v > 20; })) return m;
@@ -3094,7 +3118,7 @@ function attachSources(text, items, limit, showSources, indexMap) {
   // 但 [2024]/[42] 是內容數字不是引用：只處理 1–20 的編號。
   // indexMap：grounding 來源過濾後編號會移位，舊編號要對回新清單位置，
   // 對不到（被過濾掉的來源）的引用拿掉。
-  const body = stripModelSources(text).replace(/[\[［【]([\d０-９,，、\s\-－–—]+)[\]］】]/g, function (m, nums) {
+  const body = stripModelSources(text).replace(/[\[［【]\^?([\d０-９,，、\s\-－–—;；\/／~～]+)[\]］】]/g, function (m, nums) {
     const list = citationNums(nums);
     if (!list) return m;
     if (list.every(function (v) { return v > 20; })) return m; // [42]/[2024] 是內容；[0] 是壞引用
@@ -3250,13 +3274,14 @@ function askGemini(question, media, s, searchQuery) {
     const kept = [];
     const indexMap = {};
     (items || []).forEach(function (it, i) {
-      const tm = (it.title || '').trim().match(/^([a-z0-9.-]+\.[a-z]{2,})(\/|$)/i);
+      const tm = (it.title || '').match(/(?:^|[\s|\-–—:：])([a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z]{2,})(?:[\s|\/]|$)/i);
       const titleUrl = tm ? 'https://' + tm[1] : '';
       if (isDenylisted(it.url) || (titleUrl && isDenylisted(titleUrl))) return;
       if (!isChinaTopic(question.slice(0, 500)) && !isChinaTopic(queryText.slice(0, 500)) &&
           (isBlockedSource(it.url) || (titleUrl && isBlockedSource(titleUrl)))) return;
       kept.push(it);
-      indexMap[(it.origIndex || i) + 1] = kept.length;
+      const oi = (it.origIndex !== undefined ? it.origIndex : i) + 1;
+      if (!indexMap[oi]) indexMap[oi] = kept.length;
     });
     return { items: kept, indexMap: indexMap };
   }
