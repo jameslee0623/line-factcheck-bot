@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.25', () => {
+t('14. doPost logs Bot version 1.3.26', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.25') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.26') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.25') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.26') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.25') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.26') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3466,7 +3466,7 @@ t('252. ?setup with all keys set shows ok everywhere and leaks no key values', (
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('WATCHDOG_INTERVAL', '15');
   const html = setupHtml(e);
-  assert(html.indexOf('10 / 11 項正常') !== -1, '10 of 11 ok (OA reminder row always warns): ' + html.slice(0, 400));
+  assert(html.indexOf('11 / 12 項正常') !== -1, '11 of 12 ok (OA reminder row always warns): ' + html.slice(0, 400));
   ['SECRET_LINE_XYZ', 'SECRET_GEMINI_XYZ', 'SECRET_EXA_XYZ', 'SECRET_HOOK_XYZ_123456'].forEach(function (v) {
     assert(html.indexOf(v) === -1, 'key must not leak: ' + v);
   });
@@ -4468,6 +4468,19 @@ t('349. round9: grounding title blocked label; denylist slot write/read', () => 
   eq(e.sb.isDenylisted('https://www.bad1.com/a'), true, 'slot list readable');
   const gen = JSON.parse(e.props.get('DENY_META')).gen;
   assert(gen === 'A' || gen === 'B', 'gen recorded');
+});
+
+t('350. round10: chunked members, grounding domain label, hostOf encoded dot, china keywords', () => {
+  const e = fresh();
+  const many = {}; for (let i = 0; i < 300; i++) many['U' + i] = '成員名字' + i;
+  e.sb.writeChunkedJson('GROUP_MEMBERS_G9', many);
+  eq(Object.keys(e.sb.readChunkedJson('GROUP_MEMBERS_G9')).length, 300, 'chunked members round-trip');
+  const list = e.sb.formatSourceList([{ title: 'reuters.com', url: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/AAA', _displayDomain: 'reuters.com' }]);
+  assert(list.indexOf('reuters.com：') !== -1, 'grounding domain shown: ' + list);
+  eq(e.sb.hostOf('https://evil%E3%80%82cn/'), 'evil.cn', 'encoded ideographic dot');
+  assert(e.sb.isChinaTopic('中華人民共和國宣布'), 'formal name is china topic');
+  assert(!e.sb.isChinaTopic('中華民國宣布'), 'ROC is not china topic');
+  assert(e.sb.firstUrl('看 https://example.com/a👍') === 'https://example.com/a', 'emoji trimmed');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
