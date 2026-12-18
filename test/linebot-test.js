@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.24', () => {
+t('14. doPost logs Bot version 1.3.25', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.24') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.25') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.24') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.25') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.24') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.25') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1494,7 +1494,7 @@ t('104. list update merges CRED-1 + uBlacklist, dedups, chunks at 8000', () => {
   assert(count >= 2, 'chunked: ' + count);
   let joined = '';
   for (let i = 0; i < count; i++) {
-    const chunk = e.props.get('DENY_' + i) || '';
+    const gen = (JSON.parse(e.props.get('DENY_META') || '{}').gen || ''); const chunk = e.props.get(gen ? 'DENY_' + gen + '_' + i : 'DENY_' + i) || '';
     assert(chunk.length <= 8000, 'chunk <= 8000: ' + chunk.length);
     joined += chunk;
   }
@@ -1562,7 +1562,7 @@ t('109. monthly model check also updates the lists', () => {
   e.state.terminator = 'farm1.com\n';
   e.sb.monthlyModelCheck();
   eq(e.props.get('DENY_COUNT'), '1', 'lists updated by monthly check');
-  eq(e.props.get('DENY_0'), 'com:bad1,farm1,ub1', 'domains stored (encoded)');
+  eq(e.props.get('DENY_A_0') || e.props.get('DENY_B_0'), 'com:bad1,farm1,ub1', 'domains stored (encoded, slot)');
   assert(e.props.get('LISTS_UPDATED'), 'date stamped');
   assert(e.logs.some(l => l.indexOf('可信度名單已更新') !== -1), 'update logged: ' + e.logs.join(' / '));
 });
@@ -1626,7 +1626,7 @@ t('112. monthly update merges terminator list, dedups subdomains', () => {
   eq(listCalls(e).length, 3, 'all three lists fetched');
   const count = parseInt(e.props.get('DENY_COUNT') || '0', 10);
   let joined = '';
-  for (let i = 0; i < count; i++) joined += e.props.get('DENY_' + i) || '';
+  const gen2 = (JSON.parse(e.props.get('DENY_META') || '{}').gen || ''); for (let i = 0; i < count; i++) joined += e.props.get(gen2 ? 'DENY_' + gen2 + '_' + i : 'DENY_' + i) || '';
   const got = {};
   e.sb.decodeDenylist(joined).forEach(d => { got[d] = true; });
   eq(Object.keys(got).sort().join(','), Object.keys(expected).sort().join(','), 'merged set');
@@ -4451,6 +4451,23 @@ t('347. round3: citation variants', () => {
   const items = [{ title: 'A', url: 'https://a.example.com' }, { title: 'B', url: 'https://b.example.com' }];
   const out = e.sb.attachSources('甲[1;2]乙[^1]丙[1~2]丁', items, 8, true);
   assert(out.indexOf('[1;2]') === -1 && out.indexOf('[^1]') === -1, 'variants normalized: ' + out);
+});
+
+t('348. round9: DM unsend forgets dm_ key; youtube path id wins; hostOf fullwidth userinfo', () => {
+  const e = fresh();
+  eq(e.sb.youtubeVideoId('https://www.youtube.com/shorts/AAAAAAAAAAA?v=BBBBBBBBBBB'), 'AAAAAAAAAAA', 'path id wins');
+  eq(e.sb.hostOf('https://reuters.com\uFF0F@evil.cn/x'), 'evil.cn', 'fullwidth slash in userinfo');
+  eq(e.sb.isDailyQuota429({ code: 429, body: '{"retryDelay":"3600s"}' }), true, 'long retryDelay is daily');
+  eq(e.sb.isDailyQuota429({ code: 429, body: '{"retryDelay":"30s"}' }), false, 'short retryDelay is per-minute');
+});
+t('349. round9: grounding title blocked label; denylist slot write/read', () => {
+  const e = fresh();
+  const out = e.sb.formatSourceList([{ title: 'xinhuanet.com', url: 'https://vertexaisearch.cloud.google.com/x', _blockedLabel: true }]);
+  assert(out.indexOf('【中國官媒／.cn】') !== -1, 'blocked label shown: ' + out);
+  e.sb.writeDenylist(['bad1.com','bad2.com'], 1, 1, 0);
+  eq(e.sb.isDenylisted('https://www.bad1.com/a'), true, 'slot list readable');
+  const gen = JSON.parse(e.props.get('DENY_META')).gen;
+  assert(gen === 'A' || gen === 'B', 'gen recorded');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
