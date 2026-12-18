@@ -216,7 +216,8 @@ function fresh() {
       createHtmlOutput: (s) => ({ isHtml: true, getContent: () => s }),
     },
     Utilities: { base64Encode: (b) => Buffer.from(b).toString('base64'), sleep: (ms) => { sleeps.push(ms); },
-      newBlob: (str) => ({ getBytes: () => Buffer.from(str, 'utf8') }) },
+      newBlob: (str) => ({ getBytes: () => Buffer.from(str, 'utf8') }),
+      formatDate: (d, tz, fmt) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d).replace(/-/g, '') },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
   };
   vm.createContext(sandbox);
@@ -338,7 +339,7 @@ t('7. 400 other -> no-search retry succeeds, note appended', () => {
   let n = 0;
   e.state.gemini = () => {
     n++;
-    if (n === 1) return e.resp(400, { error: { code: 400, message: 'something' } });
+    if (n === 1) return e.resp(400, { error: { code: 400, message: 'googleSearch tool is not supported' } });
     return e.resp(200, e.geminiOk('無搜尋答案'));
   };
   e.sb.handleEvent(groupEv({ text: '查 x' }));
@@ -2517,10 +2518,7 @@ t('176. oEmbed and InnerTube both work: InnerTube title wins', () => {
   assert(oi !== -1 && yi !== -1 && oi < yi, 'oEmbed runs before InnerTube');
 });
 
-function todayStr() {
-  const d = new Date();
-  return d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
-}
+function todayStr() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()).replace(/-/g, ''); }
 
 t('177. both models 429, no markers, low counts: generic message unchanged', () => {
   const e = fresh();

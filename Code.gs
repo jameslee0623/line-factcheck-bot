@@ -2111,7 +2111,7 @@ function panelFlex(s) {
     flexSep(),
     flexSection('顯示', [
       flexRow('深色背景', s.dark ? '開' : '關', flexBtn('切換', 'panel:toggle:DARK_BG'), s.dark),
-      flexRow('本月推播用量', quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : quota.used + ' / ' + quota.limit + ' 則') : '查不到', null, s.dark)
+      flexRow('本月推播用量', quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : (quota.limit < 0 ? quota.used + ' 則' : quota.used + ' / ' + quota.limit + ' 則')) : '查不到', null, s.dark)
     ], s.dark),
     flexSep(),
     { type: 'text', text: '版本 ' + SCRIPT_VERSION + ' · 每月檢查：' + (monthlyOk ? '已排程' : '未排程') + ' · 守望者：' + (watchdogOk ? '已排程' : '未排程') + ' · 名單：' + (s.listsUpdated || '未更新'), size: 'xs', color: '#aaaaaa', align: 'center', wrap: true }
@@ -2166,9 +2166,22 @@ function memberFlex(groupId, s) {
 // 最新的 Flash（主要）和最新的 Flash-Lite（備用）。舊模型還在就
 // 什麼都不做，不會因為出了新模型就一直換。
 // 同一次檢查也會更新不可靠來源名單（見 updateCredibilityLists）。
+function keyFingerprint(key) {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = ((h << 5) - h + key.charCodeAt(i)) | 0;
+  return key.length + ':' + h;
+}
 function listModels() {
-  const key = prop('GEMINI_API_KEY', '');
+  const key = propTrim('GEMINI_API_KEY', '');
   if (!key) return null;
+  // ?setup 沒上鎖就能打：清單快取 10 分鐘，重新整理不能燒 UrlFetch 額度。
+  try {
+    const cached = CacheService.getScriptCache().get('models_list');
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (parsed && parsed.fp === keyFingerprint(key) && Array.isArray(parsed.models)) return parsed.models;
+    }
+  } catch (e) {}
   try {
     // 要讀完整份清單：只讀第一頁的話，模型清單變長後目前用的模型可能落在
     // 第二頁，每月檢查會誤判它已退役、默默換掉。pageSize 拉到上限，
@@ -2189,9 +2202,17 @@ function listModels() {
       pageToken = data.nextPageToken || '';
       if (!pageToken) break;
     }
-    return all.map(function (m) {
+    // 空清單或讀到一半（還有下一頁就到上限）不能當權威清單：
+    // 每月檢查會誤判兩個模型都退役。回 null 當拿不到。
+    if (!all.length || pageToken) {
+      console.log('模型清單不完整（' + all.length + ' 個，還有下一頁：' + !!pageToken + '），當拿不到');
+      return null;
+    }
+    const models = all.map(function (m) {
       return { name: (m.name || '').replace(/^models\//, ''), methods: m.supportedGenerationMethods || [] };
     }).filter(function (m) { return m.name; });
+    try { CacheService.getScriptCache().put('models_list', JSON.stringify({ fp: keyFingerprint(key), models: models }), 600); } catch (e) {}
+    return models;
   } catch (e) {
     console.log('列出模型失敗: ' + e);
     return null;
@@ -2211,8 +2232,10 @@ function rankFlashModels(models, lite) {
     return lower.indexOf('lite') === -1;
   });
   function ver(n) {
-    const m = n.match(/(\d+)\.(\d+)/);
-    return m ? [parseInt(m[1], 10), parseInt(m[2], 10)] : [0, 0];
+    // gemini-4-flash 這種整數版號也要算：只認小數版號的話，
+    // 4 代會排在所有 3.x 後面，退役時換到更舊的模型。
+    const m = n.match(/^gemini-(\d+)(?:\.(\d+))?/);
+    return m ? [parseInt(m[1], 10), parseInt(m[2] || '0', 10)] : [0, 0];
   }
   cands.sort(function (a, b) {
     const va = ver(a.name), vb = ver(b.name);
@@ -2236,33 +2259,40 @@ function verifyModel(name, key) {
       }),
       muteHttpExceptions: true
     });
-    if (res.getResponseCode() !== 200) return false;
+    if (res.getResponseCode() !== 200) {
+      console.log('verifyModel ' + name + ' 失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
+      return false;
+    }
     recordGeminiCall(name); // 守望 ping 也是 generateContent，成功才算進額度
     // 200 就證明模型和金鑰能用。不要再要求有文字：思考型模型可能把
     // 5 個輸出額度全花在思考、回 200 卻沒文字，那是健康的模型，
     // 以前會被誤判成死掉（守望者假警報、每月檢查跳過能用的模型）。
     return true;
   } catch (e) {
+    console.log('verifyModel ' + name + ' 連線失敗: ' + e);
     return false;
   }
 }
 
 function monthlyModelCheck() {
   const s = settings();
-  const key = prop('GEMINI_API_KEY', '');
+  const key = propTrim('GEMINI_API_KEY', '');
   const models = listModels();
   if (models) {
     const names = models.map(function (m) { return m.name; });
 
     if (names.indexOf(s.model) === -1) {
-      const cands = rankFlashModels(models, false);
+      // 不能挑到備用模型那個：主要=備用時守望者會拿 20 次/天的主要模型
+      // 每 30 分鐘測一次，上午就燒光。驗證最多試 3 個，免得每月檢查
+      // 跟名單下載一起超過 6 分鐘執行上限。
+      const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
         console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
-        setProp('GEMINI_MODEL', picked);
+        safeSetProp('GEMINI_MODEL', picked);
         if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新主要模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
@@ -2275,14 +2305,15 @@ function monthlyModelCheck() {
     }
 
     if (names.indexOf(s.fallback) === -1) {
-      const cands = rankFlashModels(models, true);
+      const currentPrimary = propTrim('GEMINI_MODEL', s.model);
+      const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
-        setProp('GEMINI_MODEL_FALLBACK', picked);
+        safeSetProp('GEMINI_MODEL_FALLBACK', picked);
         if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新備用模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
@@ -2297,7 +2328,10 @@ function monthlyModelCheck() {
   }
 
   // 同一次每月檢查也更新不可靠來源名單（失敗不影響模型檢查；模型清單拿不到時也要更新）。
-  updateCredibilityLists();
+  // 更新失敗要通知擁有者：不然名單默默停在舊版幾個月，沒人知道。
+  if (!updateCredibilityLists() && s.ownerId) {
+    pushLine(s.ownerId, '查核機器人每月檢查：不可靠來源名單更新失敗，繼續用舊名單。可能是來源網站掛了或清單格式變了，請檢查執行紀錄。');
+  }
 }
 
 // 手動備用：設定面板打開時會自動建立排程，這個函數是在編輯器裡手動建立用的，跑兩次不會重複。
@@ -2334,12 +2368,30 @@ function clockTriggerExists(handler) {
   return false;
 }
 
+// 同名時間觸發器只留一個：重複的會讓每月檢查/守望者跑兩次
+// （雙倍推播、失敗計數競速）。回傳留下的那個，沒有回 null。
+function dedupeClockTriggers(handler) {
+  const clock = (ScriptApp.EventType && ScriptApp.EventType.CLOCK) || 'CLOCK';
+  const mine = ScriptApp.getProjectTriggers().filter(function (tr) {
+    if (tr.getHandlerFunction() !== handler) return false;
+    let type = null;
+    try { type = tr.getEventType(); } catch (e) { type = null; }
+    return type === null || type === undefined || type === clock || String(type) === 'CLOCK';
+  });
+  for (let i = 1; i < mine.length; i++) {
+    try { ScriptApp.deleteTrigger(mine[i]); } catch (e) {}
+  }
+  return mine.length ? mine[0] : null;
+}
 function ensureMonthlyTrigger() {
   try {
-    if (triggerExists()) return true;
-    ScriptApp.newTrigger('monthlyModelCheck').timeBased().onMonthDay(1).atHour(9).create();
-    console.log('每月模型檢查已排程：每月 1 號早上 9 點');
-    return true;
+    // 鎖裡做：兩個面板同時開不能各建一個，也不能互相刪掉對方剛建的。
+    return withLock(function () {
+      if (dedupeClockTriggers('monthlyModelCheck')) return true;
+      ScriptApp.newTrigger('monthlyModelCheck').timeBased().onMonthDay(1).atHour(9).create();
+      console.log('每月模型檢查已排程：每月 1 號早上 9 點');
+      return true;
+    }, true) === true;
   } catch (err) {
     console.log('建立每月排程失敗: ' + err);
     return false;
@@ -2427,7 +2479,7 @@ function lineQuota() {
     if (c.getResponseCode() !== 200) return null;
     const used = JSON.parse(c.getContentText()).totalUsage;
     if (typeof used !== 'number') return null;
-    const result = { limit: quota.type === 'none' ? null : (typeof quota.value === 'number' ? quota.value : null), used: used };
+    const result = { limit: quota.type === 'none' ? null : (typeof quota.value === 'number' ? quota.value : -1), used: used }; // -1=查不到上限，不能顯示成無上限
     try { CacheService.getScriptCache().put('line_quota', JSON.stringify(result), 300); } catch (e) {}
     return result;
   } catch (err) {
@@ -2441,22 +2493,33 @@ function lineQuota() {
 // 沒設 Gemini 金鑰時不 ping——不能查核就不假裝健康。
 function pingOnActivity() {
   try {
-    if (!prop('HEALTHCHECKS_URL', '') || !prop('GEMINI_API_KEY', '')) return;
+    if (!propTrim('HEALTHCHECKS_URL', '') || !propTrim('GEMINI_API_KEY', '')) return;
+    // 守望者已確認 Gemini 壞了（連續失敗 2 次以上）就不要用活動 ping
+    // 把 Healthchecks 蓋回綠色：那正是外部監控要抓的故障。
+    if (numProp('WATCHDOG_FAILS', 0) >= 2) return;
     const cache = CacheService.getScriptCache();
     if (cache.get('hc_activity_ping')) return;
-    cache.put('hc_activity_ping', '1', 600);
-    pingHealthchecks();
+    if (pingHealthchecks()) cache.put('hc_activity_ping', '1', 600);
   } catch (e) { /* ping 失敗不能擋訊息處理 */ }
 }
 
 // 先報平安：外面（Healthchecks）靠這個知道機器人還活著。沒設網址就跳過。
-function pingHealthchecks() {
-  const url = prop('HEALTHCHECKS_URL', '');
-  if (!url) return;
+function pingHealthchecks(fail) {
+  const url = propTrim('HEALTHCHECKS_URL', '');
+  if (!url) return false;
   try {
-    UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    // fail=true 打 /fail：Gemini 已確認壞掉時主動讓外部監控變紅，
+    // 不要等 ping 過期。網址打錯回 404 也要記 log，不能默默當 ping 成功。
+    const res = UrlFetchApp.fetch(fail ? url.replace(/\/+$/, '') + '/fail' : url, { muteHttpExceptions: true });
+    const code = res.getResponseCode();
+    if (code < 200 || code >= 300) {
+      console.log('Healthchecks ping 回 ' + code + '，網址可能打錯');
+      return false;
+    }
+    return true;
   } catch (err) {
     console.log('Healthchecks ping 失敗: ' + err);
+    return false;
   }
 }
 
@@ -2471,15 +2534,16 @@ function watchdogAlert(ownerId, message, kind) {
   // 每種警報分開計時：沒金鑰的警報不能擋掉模型連不上的警報（反之亦然）。
   const key = 'WATCHDOG_ALERTED_AT' + (kind ? '_' + kind : '');
   const last = Date.parse(prop(key, '')) || 0;
-  if (Date.now() - last < 24 * 60 * 60 * 1000) return;
+  // 未來時間（手動改壞、複製別台屬性）不能把警報擋住幾個月。
+  if (last <= Date.now() && Date.now() - last < 24 * 60 * 60 * 1000) return;
   if (pushLine(ownerId, message)) {
-    setProp(key, new Date().toISOString());
+    safeSetProp(key, new Date().toISOString());
   }
 }
 
 function watchdogCheck() {
   const s = settings();
-  const key = prop('GEMINI_API_KEY', '');
+  const key = propTrim('GEMINI_API_KEY', '');
   if (!key) {
     // 沒設金鑰 = 機器人不能查核，不要 ping Healthchecks 假裝健康：
     // 不 ping，外部監控才會寄信警告；同時推播擁有者（一天最多一則）。
@@ -2487,28 +2551,40 @@ function watchdogCheck() {
     watchdogAlert(s.ownerId, '查核機器人沒有設定 GEMINI_API_KEY，無法查核，請檢查。', 'NOKEY');
     return;
   }
-  pingHealthchecks();
+  // 主要=備用時不要測：那是 20 次/天的主要模型，每 30 分鐘測會燒光。
+  if (s.fallback === s.model) {
+    console.log('守望者：備用模型跟主要模型相同（' + s.model + '），跳過模型測試，請檢查 GEMINI_MODEL_FALLBACK');
+    pingHealthchecks();
+    safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
+    watchdogAlert(s.ownerId, '查核機器人的備用模型跟主要模型設成同一個（' + s.model + '），守望者已跳過測試，請檢查設定。', 'MODEL');
+    return;
+  }
+  // 已確認壞掉（連續失敗 2 次以上）就打 /fail 讓外部監控變紅；
+  // 還沒確認就正常 ping。ping 在測試前，程式活著的證據不被測試拖住。
+  pingHealthchecks(numProp('WATCHDOG_FAILS', 0) >= 2);
   // 每次跑都蓋時間：?setup 的「守望者最後回報」看這個判斷排程有沒有在跑。
   // 只在測模型成功時蓋的話，間隔跳過測試的幾次會讓時間看起來停住。
-  setProp('WATCHDOG_LAST_OK', new Date().toISOString());
+  // 用 safeSetProp：屬性滿了寫不進去也不能讓測試和警報整段死掉。
+  safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
   // 觸發器每 15 分鐘跑、每次都 ping（ping 不花額度）；測模型花 Lite
   // 額度，30 分鐘測一次就好。ping 密一點，Google 跳過一次觸發器
   // 也不會讓 Healthchecks 誤報停機。
   const lastTest = Date.parse(prop('WATCHDOG_LAST_TEST', '')) || 0;
-  if (Date.now() - lastTest < 25 * 60000) return;
-  setProp('WATCHDOG_LAST_TEST', new Date().toISOString());
+  if (lastTest <= Date.now() && Date.now() - lastTest < 25 * 60000) return;
+  safeSetProp('WATCHDOG_LAST_TEST', new Date().toISOString());
   if (verifyModel(s.fallback, key)) {
-    setProp('WATCHDOG_FAILS', '0');
-    setProp('WATCHDOG_ALERTED_AT', '');
-    setProp('WATCHDOG_ALERTED_AT_MODEL', '');
-    setProp('WATCHDOG_ALERTED_AT_NOKEY', '');
-    setProp('WATCHDOG_LAST_OK', new Date().toISOString());
+    // 失敗計數遞減不歸零：好壞交替時歸零永遠湊不到連續 2 次、永遠不警報。
+    // 警報節流時間也不清：清掉的話抖動故障會每 2 小時推一次、燒推播額度。
+    const fails = Math.max(0, numProp('WATCHDOG_FAILS', 0) - 1);
+    safeSetProp('WATCHDOG_FAILS', String(fails));
+    safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
     return;
   }
   const fails = numProp('WATCHDOG_FAILS', 0) + 1;
-  setProp('WATCHDOG_FAILS', String(fails));
+  safeSetProp('WATCHDOG_FAILS', String(fails));
   console.log('守望者：備用模型連不上，連續失敗 ' + fails + ' 次');
   if (fails < 2) return;
+  pingHealthchecks(true);
   watchdogAlert(s.ownerId, '查核機器人連續檢查不到 Gemini 備用模型（連不上、額度用完或金鑰有問題），請檢查。', 'MODEL');
 }
 
@@ -2531,21 +2607,31 @@ function watchdogExists() {
 const WATCHDOG_INTERVAL_MIN = 15;
 function ensureWatchdogTrigger() {
   try {
-    // 舊版建的是 15 分鐘觸發器，觸發器物件看不到間隔：用標記屬性記
-    // 我們建的是幾分鐘，不一樣就刪掉重建一次（打開面板時發生）。
-    if (watchdogExists() && prop('WATCHDOG_INTERVAL', '') === String(WATCHDOG_INTERVAL_MIN)) return true;
-    // 先建新的、再刪舊的：建失敗時舊的還在，不會變成完全沒有守望者。
-    const created = ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(WATCHDOG_INTERVAL_MIN).create();
-    // 不能用物件本身比對：getProjectTriggers() 回傳的是另一批物件，
-    // 同一個觸發器 !== 也成立，會把剛建好的也刪掉（2026-12-17 實測：
-    // 開面板重建後守望者整個消失）。要用 getUniqueId() 比。
-    const createdId = created.getUniqueId();
-    ScriptApp.getProjectTriggers().forEach(function (tr) {
-      if (tr.getHandlerFunction() === 'watchdogCheck' && (!tr.getUniqueId || tr.getUniqueId() !== createdId)) ScriptApp.deleteTrigger(tr);
-    });
-    setProp('WATCHDOG_INTERVAL', String(WATCHDOG_INTERVAL_MIN));
-    console.log('守望者已排程：每 ' + WATCHDOG_INTERVAL_MIN + ' 分鐘檢查一次');
-    return true;
+    // 鎖裡做：兩個面板同時開、標記又不對時，兩個執行各建一個再互刪
+    // 對方的，會變成零個守望者還顯示已排程。
+    return withLock(function () {
+      // 舊版建的是 15 分鐘觸發器，觸發器物件看不到間隔：用標記屬性記
+      // 我們建的是幾分鐘，不一樣就刪掉重建一次（打開面板時發生）。
+      const existing = dedupeClockTriggers('watchdogCheck');
+      if (existing && prop('WATCHDOG_INTERVAL', '') === String(WATCHDOG_INTERVAL_MIN)) return true;
+      // 先建新的、再刪舊的：建失敗時舊的還在，不會變成完全沒有守望者。
+      const created = ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(WATCHDOG_INTERVAL_MIN).create();
+      // 不能用物件本身比對：getProjectTriggers() 回傳的是另一批物件，
+      // 同一個觸發器 !== 也成立，會把剛建好的也刪掉（2026-12-17 實測：
+      // 開面板重建後守望者整個消失）。要用 getUniqueId() 比；
+      // id 拿不到就不要刪任何東西，寧可多一個也不要變零個。
+      const createdId = created.getUniqueId ? created.getUniqueId() : null;
+      if (createdId) {
+        ScriptApp.getProjectTriggers().forEach(function (tr) {
+          if (tr.getHandlerFunction() !== 'watchdogCheck') return;
+          const id = tr.getUniqueId ? tr.getUniqueId() : null;
+          if (!id || id !== createdId) ScriptApp.deleteTrigger(tr); // 沒 id 的是舊觸發器（新的一定有 id）
+        });
+      }
+      safeSetProp('WATCHDOG_INTERVAL', String(WATCHDOG_INTERVAL_MIN));
+      console.log('守望者已排程：每 ' + WATCHDOG_INTERVAL_MIN + ' 分鐘檢查一次');
+      return true;
+    }, true) === true;
   } catch (err) {
     console.log('建立守望者排程失敗: ' + err);
     return false;
@@ -2617,7 +2703,7 @@ function attachSources(text, items, limit, showSources) {
 // 先讀內容：圖片用備用模型讀出圖裡的文字；影片用備用模型寫出說了什麼、發生了什麼。
 // 再拿那段文字去即時搜尋。讀不到或失敗就回 ''，查核照舊走（沒有搜尋）。
 function readMediaText(media, s) {
-  const key = prop('GEMINI_API_KEY', '');
+  const key = propTrim('GEMINI_API_KEY', '');
   if (!key) return '';
   const model = s.fallback || s.model;
   const isVideo = (media.mimeType || '').indexOf('video/') === 0;
@@ -2634,7 +2720,7 @@ function readMediaText(media, s) {
 function summarizeForSearch(text, s) {
   const max = (s && s.maxSearchQueryChars) || SEARCH_QUERY_MAX_CHARS;
   if (text.length <= max) return text;
-  const key = prop('GEMINI_API_KEY', '');
+  const key = propTrim('GEMINI_API_KEY', '');
   if (!key) return text.slice(0, max);
   const model = s.fallback || s.model;
   const res = callGeminiModel(model, key, '請把下面這段文字濃縮成 ' + max + ' 字以內的摘要，保留最重要的主張、數字、人名和地名。只要寫摘要，不要加任何判斷或查核。\n\n' + text, '', s, false, true);
@@ -2646,7 +2732,7 @@ function askGemini(question, media, s, searchQuery) {
   s = s || settings();
   const primary = s.model;
   const fallback = s.fallback;
-  const key = prop('GEMINI_API_KEY', '');
+  const key = propTrim('GEMINI_API_KEY', '');
   if (!key) {
     console.log('未設定 GEMINI_API_KEY');
     return '查核服務還沒設定好，請管理員檢查設定。';
@@ -2750,7 +2836,7 @@ function askGemini(question, media, s, searchQuery) {
   // -3（思考吃光輸出額度、沒寫出字）也換備用模型試：可能是主要模型的
   // 思考預算問題，備用模型寫得出來。-2（安全擋下）不換，換了多半也擋。
   const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code === -3 || res.code >= 500 ||
-    ((res.code === 400 || res.code === 403) && !/API_KEY_INVALID|API key not valid/i.test(res.body || ''));
+    ((res.code === 400 || res.code === 403) && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED/i.test(res.body || ''));
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
     // 主要模型 400/403 時，callGeminiModel 已經拿掉搜尋工具重試過了；
@@ -2762,6 +2848,11 @@ function askGemini(question, media, s, searchQuery) {
         res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
       }
       return finishAnswer(res2.text, searched ? searchItems : cleanSources(res2.sources));
+    }
+    // 主要模型的錯誤比較嚴重（退役/每天額度）就講主要的，不要被備用
+    // 模型的暫時錯誤蓋掉、讓使用者一直重試沒用的事。
+    if (res.code === 404 || (res.code === 429 && /PerDay/i.test(res.body || ''))) {
+      return friendlyGeminiError(res.code, res.body, primary);
     }
     return friendlyGeminiError(res2.code, res2.body, fallback);
   }
@@ -2785,7 +2876,12 @@ function callGeminiModel(model, key, question, media, s, useTools, raw) {
   // 429 且標記是每天額度用完時，拿掉工具重試也一樣 429，白打一次：
   // 直接回錯誤，讓 askGemini 換備用模型。
   const dailyQuota = res.code === 429 && /PerDay/i.test(res.body || '');
-  if (useTools && !dailyQuota && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid/i.test(res.body)) {
+  // 只有工具相關的錯誤拿掉工具重試才有用：媒體格式、問題太長、金鑰過期
+  // 這種 400 重試一樣失敗，還白燒主要模型每天 20 次的額度。
+  // 429 保留重試（免費版 grounding 就是 429）。400/403 要內文提到
+  // tool/search/grounding 才重試。
+  const toolRelated = res.code === 429 || /tool|search|grounding/i.test(res.body || '');
+  if (useTools && !dailyQuota && toolRelated && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED/i.test(res.body)) {
     console.log(res.code + '，改用無搜尋重試');
     const res2 = tryOnce(model, key, question, media, false, s, raw);
     if (res2.ok) {
@@ -2820,7 +2916,7 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
     contents: [{ parts: parts }],
     // 輔助呼叫（讀圖/摘要）不要被回答長度上限卡住：擁有者把上限調低時，
     // OCR 和摘要會被截斷，搜尋問題默默變差。
-    generationConfig: { maxOutputTokens: raw ? Math.max(s.maxOutputTokens, 2048) : s.maxOutputTokens }
+    generationConfig: { maxOutputTokens: raw ? 2048 : s.maxOutputTokens } // 輔助呼叫只需要 1000 字內，固定 2048：不被低設定截斷，也不被高設定拖慢
   };
   // 注意：temperature 在 Gemini 3.6 之後的模型會被忽略，Google 說未來會直接回 400，所以不送。
   if (useTools) payload.tools = [{ googleSearch: {} }];
@@ -2905,9 +3001,13 @@ function recordGeminiCall(model) {
   // Gemini 已經產生的回答丟掉、換成錯誤訊息。
   try { recordGeminiCallInner(model); } catch (e) { console.log('記錄 Gemini 呼叫失敗（不影響回答）：' + e); }
 }
+function pacificToday() {
+  // Google 額度按太平洋午夜換日：直接算太平洋日期，不要假設
+  // Apps Script 專案時區就是美西（自架的人可能在台灣）。
+  return Utilities.formatDate(new Date(), 'America/Los_Angeles', 'yyyyMMdd');
+}
 function recordGeminiCallInner(model) {
-  const d = new Date();
-  const today = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
+  const today = pacificToday();
   const dayKey = 'GEM_DAY_' + model;
   const dayParts = prop(dayKey, '').split(':');
   const dayCount = (dayParts[0] === today ? parseInt(dayParts[1], 10) || 0 : 0) + 1;
@@ -2922,8 +3022,7 @@ function recordGeminiCallInner(model) {
 
 // 讀計數：{ day: 今天幾次, min: 最近 60 秒幾次 }。
 function geminiCallCounts(model) {
-  const d = new Date();
-  const today = d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2);
+  const today = pacificToday();
   const dayParts = prop('GEM_DAY_' + model, '').split(':');
   const day = dayParts[0] === today ? (parseInt(dayParts[1], 10) || 0) : 0;
   const now = Date.now();
@@ -2963,7 +3062,7 @@ function friendlyGeminiError(code, body, model) {
     }
     return '免費額度暫時用完了，等一會兒再試，如果還是不行就明天再試。';
   }
-  if (/API_KEY_INVALID|API key not valid/i.test(body || '')) return 'Gemini 金鑰無效，請管理員檢查 GEMINI_API_KEY 設定。';
+  if (/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED/i.test(body || '')) return 'Gemini 金鑰無效或已過期，請管理員檢查 GEMINI_API_KEY 設定。';
   if (code === 404) return '模型名稱可能已退役，機器人會在每月檢查時自動換一個新的模型。';
   if (code) return '查核服務出錯了（' + code + '），晚點再試。';
   return '查核服務暫時連不上，晚點再試一次。';
@@ -3148,7 +3247,7 @@ function replyFlex(replyToken, flex) {
     '影片檔案：' + (s.video ? '開' : '關'),
     '影片連結：只有 YouTube',
     '群組查詢中提示：' + (s.showChecking ? '開' : '關'),
-    '本月推播用量：' + (quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : quota.used + ' / ' + quota.limit + ' 則') : '查不到'),
+    '本月推播用量：' + (quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : (quota.limit < 0 ? quota.used + ' 則' : quota.used + ' / ' + quota.limit + ' 則')) : '查不到'),
     '回覆上限：' + s.maxReplyChars + ' 字',
     '回答字數上限：' + s.maxAnswerChars + ' 字',
     '資料來源數量：' + s.maxSources + ' 則',
