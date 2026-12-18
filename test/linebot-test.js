@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.16', () => {
+t('14. doPost logs Bot version 1.3.17', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.16') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.17') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.16') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.17') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.16') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.17') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3456,16 +3456,17 @@ t('252. ?setup with all keys set shows ok everywhere and leaks no key values', (
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 'SECRET_LINE_XYZ');
   e.props.set('GEMINI_API_KEY', 'SECRET_GEMINI_XYZ');
   e.props.set('EXA_API_KEY', 'SECRET_EXA_XYZ');
-  e.props.set('WEBHOOK_TOKEN', 'SECRET_HOOK_XYZ');
+  e.props.set('WEBHOOK_TOKEN', 'SECRET_HOOK_XYZ_123456');
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/abc');
-  e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=' + 'SECRET_HOOK_XYZ', active: true };
+  e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=' + 'SECRET_HOOK_XYZ_123456', active: true };
   e.triggers.push({ getHandlerFunction: () => 'watchdogCheck' });
   e.triggers.push({ getHandlerFunction: () => 'monthlyModelCheck' });
   e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
   e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('WATCHDOG_INTERVAL', '15');
   const html = setupHtml(e);
-  assert(html.indexOf('10 / 10 項正常') !== -1, 'all 10 ok: ' + html.slice(0, 400));
-  ['SECRET_LINE_XYZ', 'SECRET_GEMINI_XYZ', 'SECRET_EXA_XYZ', 'SECRET_HOOK_XYZ'].forEach(function (v) {
+  assert(html.indexOf('10 / 11 項正常') !== -1, '10 of 11 ok (OA reminder row always warns): ' + html.slice(0, 400));
+  ['SECRET_LINE_XYZ', 'SECRET_GEMINI_XYZ', 'SECRET_EXA_XYZ', 'SECRET_HOOK_XYZ_123456'].forEach(function (v) {
     assert(html.indexOf(v) === -1, 'key must not leak: ' + v);
   });
   assert(html.indexOf('查核小幫手') !== -1, 'bot name shown');
@@ -3477,7 +3478,7 @@ t('253. ?setup with no keys set shows missing items and does not call LINE or Ex
   const html = setupHtml(e);
   assert(html.indexOf('未設定 LINE_CHANNEL_ACCESS_TOKEN') !== -1, 'LINE missing shown');
   assert(html.indexOf('未設定 GEMINI_API_KEY') !== -1, 'Gemini missing shown');
-  assert(html.indexOf('未設定（沒有即時搜尋') !== -1, 'Exa missing shown');
+  assert(html.indexOf('未設定（查核改用 Google 搜尋') !== -1, 'Exa missing shown');
   assert(html.indexOf('無法檢查，先修好上面的 LINE 權杖') !== -1, 'webhook skipped');
   assert(!e.calls.some(c => c.url.indexOf('/v2/bot/info') !== -1), 'no LINE info call without token');
   assert(!e.calls.some(c => c.url.indexOf('api.exa.ai/search') !== -1), 'no Exa call without key');
@@ -3529,7 +3530,7 @@ t('258. ?setup shows Healthchecks and webhook token set vs unset', () => {
   const e = fresh();
   let html = setupHtml(e);
   assert(html.indexOf('未設定（沒有外部監控）') !== -1, 'Healthchecks unset shown');
-  assert(html.indexOf('webhook 沒有驗證') !== -1, 'webhook token unset shown');
+  assert(html.indexOf('未設定——機器人會拒絕所有訊息') !== -1, 'webhook token unset shown');
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/abc');
   e.props.set('WEBHOOK_TOKEN', 'HOOKSECRET9');
   html = setupHtml(e);
@@ -3567,7 +3568,7 @@ t('263. ?setup shows watchdog failure count in the last-report row', () => {
   e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
   e.props.set('WATCHDOG_FAILS', '2');
   const html = setupHtml(e);
-  assert(html.indexOf('連續失敗 2 次') !== -1, 'fail count shown');
+  assert(html.indexOf('模型檢查失敗計數 2') !== -1, 'fail count shown');
 });
 
 t('264. watchdogCheck success stamps WATCHDOG_LAST_OK', () => {
@@ -4280,6 +4281,77 @@ t('328. quoted check escapes panel await state, prompt not overwritten', () => {
   e.sb.handleEvent(msgEv({ message: { id: 'q2', type: 'text', text: '查', quotedMessageId: 'q1' } }));
   assert(geminiCalls(e).length > before, 'quoted check ran');
   eq(e.props.get('SYSTEM_PROMPT') || '', '', 'prompt not overwritten');
+});
+
+
+t('329. audit: china-topic false friends and simplified keywords', () => {
+  const e = fresh();
+  eq(e.sb.isChinaTopic('中國信託推出新卡，香港腳藥膏有效嗎'), false, 'bank/athletes foot not china topic');
+  eq(e.sb.isChinaTopic('中国大陆最新消息'), true, 'simplified china topic');
+  eq(e.sb.isChinaTopic('上海商業儲蓄銀行公告'), false, 'bank name not china topic');
+});
+
+t('330. audit: firstUrl brackets/glue and isVideoUrl formats', () => {
+  const e = fresh();
+  eq(e.sb.firstUrl('看這個「https://example.com/a」好嗎'), 'https://example.com/a', 'bracket cut');
+  eq(e.sb.firstUrl('https://example.com/中文路徑後面'), 'https://example.com/', 'cjk path glue cut');
+  assert(e.sb.firstUrl('https://example.com/?q=中文').indexOf('中文') !== -1, 'query chinese kept');
+  eq(e.sb.isVideoUrl('https://fb.watch/abc/'), true, 'fb.watch');
+  eq(e.sb.isVideoUrl('https://www.tiktok.com/t/Zabc/'), true, 'tiktok /t/');
+  eq(e.sb.isVideoUrl('https://youtu.be/'), false, 'bare youtu.be not video');
+});
+
+t('331. audit: attachSources keeps [2024], remaps grounding index', () => {
+  const e = fresh();
+  const items = [{ title: 'A', url: 'https://a.example' }, { title: 'B', url: 'https://b.example' }];
+  const out = e.sb.attachSources('年份 [2024] 結論 [3]。', items, 8, true, { 3: 2 });
+  assert(out.indexOf('[2024]') !== -1, 'year kept: ' + out);
+  assert(out.indexOf('結論 [2]') !== -1, 'remapped to 2: ' + out);
+  const out2 = e.sb.attachSources('結論 [1]。', items, 8, true, { 2: 1 });
+  assert(out2.indexOf('[1]。') === -1, 'filtered source citation dropped: ' + out2);
+});
+
+t('332. audit: stripModelSources markdown heading, keeps prose heading', () => {
+  const e = fresh();
+  eq(e.sb.stripModelSources('結論是假的。\n\n**資料來源：**\n- A https://a.example'), '結論是假的。', 'markdown list stripped');
+  const prose = '參考資料：疾管署指出這是假的，後面還有說明。';
+  eq(e.sb.stripModelSources(prose), prose, 'prose kept');
+});
+
+t('333. audit: panel pagination beyond 30 groups / 40 members', () => {
+  const e = fresh();
+  const names = {}; for (let i = 0; i < 35; i++) names['C' + i] = '群組' + i;
+  e.props.set('GROUP_NAMES', JSON.stringify(names));
+  const dump = JSON.stringify(e.sb.groupListFlex(e.sb.settings(), 0));
+  assert(dump.indexOf('panel:groups:30') !== -1, 'next page button');
+  const dump2 = JSON.stringify(e.sb.groupListFlex(e.sb.settings(), 30));
+  assert(dump2.indexOf('群組34') !== -1, 'last group reachable');
+});
+
+t('334. audit: ?setup Exa failure cached, second load spends no quota', () => {
+  const e = fresh();
+  e.props.set('EXA_API_KEY', 'bad-key');
+  e.state.exaCode = 401;
+  setupHtml(e); setupHtml(e);
+  eq(exaCalls(e).length, 1, 'one exa probe for two page loads');
+});
+
+t('335. audit: prompt copy card keeps {ANSWER_LIMIT} placeholder', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.handleEvent ? null : null;
+  e.sb.handleEvent(postEv({ data: 'panel:prompt' }));
+  const dump = JSON.stringify(e.replies);
+  assert(dump.indexOf('{ANSWER_LIMIT}') !== -1, 'placeholder in copy card');
+});
+
+t('336. audit: hostOf normalization and blocked punycode', () => {
+  const e = fresh();
+  eq(e.sb.hostOf('https://www.people.com.cn./x'), 'people.com.cn', 'trailing dot stripped');
+  eq(e.sb.isBlockedSource('https://news.example.xn--fiqs8s/a'), true, 'punycode china blocked');
+  eq(e.sb.isBlockedSource('https://www.chinadailyhk.com/a'), true, 'chinadailyhk blocked');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

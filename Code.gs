@@ -35,14 +35,15 @@
  *   SHOW_CHECKING              — 1=群組查核前推「查詢中... 請稍候」（推播按成員數計額度，預設 0）；1:1 一律顯示免費讀取動畫，不用開關
  *   DENY_<n>                  — 不可靠來源名單（機器人自己寫，每格 9KB 上限所以切成多格）
  *   DENY_COUNT                — 名單有幾格（機器人自己寫）
+ *   DENY_META                 — 名單完整性資料（格數/長度/雜湊/各來源數量，機器人自己寫）
  *   LISTS_UPDATED             — 名單最後更新日期（機器人自己寫）
  *   GROUP_NAMES               — 自動學到的群組名單（JSON，機器人自己寫）
  *   GROUP_MEMBERS_<groupId>   — 自動學到的群組成員（JSON，機器人自己寫）
  *   ALLOW_<groupId>           — 該群組可以自動查核的人（JSON，面板設定；沒設就是全部人）
  *   PANEL_<ownerId>           — 設定面板的進行狀態（JSON，機器人自己寫）
  *   HEALTHCHECKS_URL          — Healthchecks 的 ping 網址（healthchecks.io 免費申請）；沒設就不 ping
- *   WATCHDOG_FAILS            — 守望者連續失敗次數（機器人自己寫）
- *   WATCHDOG_LAST_OK          — 守望者上次成功檢查的時間（ISO，機器人自己寫；?setup 看它判斷排程有沒有在跑）
+ *   WATCHDOG_FAILS            — 守望者模型檢查失敗計數（成功一次減一，機器人自己寫）
+ *   WATCHDOG_LAST_OK          — 守望者上次執行時間（ISO，每次跑都寫；?setup 看它判斷排程有沒有在跑）
  *   WATCHDOG_ALERTED_AT       — 守望者上次 push 通知的時間（機器人自己寫；同一場故障一天最多通知一次）
  *   DARK_BG                   — 1=設定面板深色底，0=淺色底（預設 1）
  *
@@ -60,7 +61,7 @@
  *   每 15 分鐘跑一次 watchdogCheck（每次 ping，30 分鐘測一次模型）（排程不用手動建立，打開設定面板時
  *   機器人自己建立）。只用備用模型 Lite 試一次（每天 500 次）；主要模型
  *   每天只有 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，
- *   連續失敗 2 次才 push 通知擁有者。Exa 不在檢查裡：測一次
+ *   失敗計數到 2 才 push 通知擁有者（同一場故障一天最多通知一次，成功一次計數減一）。Exa 不在檢查裡：測一次
  *   就要花一次搜尋額度，每 30 分鐘測會把每月 $10 額度燒光；而且 Exa
  *   壞了機器人還能回答（改用 Google 搜尋），不算停機。完全死掉（排程
  *   停了、部署刪了）時守望者自己也跑不起來——那要靠外面的 Healthchecks：
@@ -89,7 +90,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.16';
+const SCRIPT_VERSION = '1.3.17';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -233,11 +234,17 @@ function agoText(min) {
 // 就看到每一項設定是正常還是有問題，部署好但機器人不回時先看這裡。
 // 這個頁面只顯示狀態，不會顯示任何金鑰；也不用先接好 LINE 才能看，
 // 只要部署存在就能開。但部署本身還沒建立時，當然也打不開。
-function setupExaCachedOk() {
+function setupExaCachedResult() {
+  // 回 '1'（10 分鐘內測過、有效）、'0'（測過、無效）或 null（沒測過）。
+  // 快取值綁金鑰指紋：換了金鑰不能沿用舊結果；失敗也快取，
+  // ?setup 是公開網址，不能讓人一直重新整理燒 Exa 額度。
   try {
     const v = CacheService.getScriptCache().get('setup_exa_ok');
-    return !!v && v === String(prop('EXA_API_KEY', '').length);
-  } catch (e) { return false; }
+    const fp = keyFingerprint(prop('EXA_API_KEY', ''));
+    if (v === fp + ':1') return '1';
+    if (v === fp + ':0') return '0';
+    return null;
+  } catch (e) { return null; }
 }
 function setupPage() {
   const rows = [];
@@ -301,8 +308,8 @@ function setupPage() {
           row('Webhook', 'bad', '指到別的網址：' + endpoint.split('?')[0]);
         } else if (webhookToken && endpointToken !== webhookToken) {
           row('Webhook', 'bad', '網址裡的密鑰不對（或沒帶 ?token=），機器人會拒絕所有訊息。請把 LINE 後台的 webhook 網址改成部署網址 + ?token= + WEBHOOK_TOKEN 的值');
-        } else if (!webhookToken && endpointToken) {
-          row('Webhook', 'warn', '網址有帶密鑰，但這裡沒設 WEBHOOK_TOKEN（不會驗證）');
+        } else if (!webhookToken) {
+          row('Webhook', 'bad', '沒設 WEBHOOK_TOKEN——機器人會拒絕所有訊息。請在指令碼屬性設定，並把 LINE 後台的 webhook 網址改成部署網址 + ?token= + 同一個值');
         } else if (!ownUrl) {
           row('Webhook', 'warn', '無法確認指到哪個部署（拿不到自己的網址）' + (webhookToken ? '，密鑰正確' : ''));
         } else {
@@ -316,8 +323,10 @@ function setupPage() {
   // 4. 排程：守望者和每月檢查的觸發器還在不在（授權過期或誤刪會讓它們停掉）。
   var wdOn = watchdogExists();
   var moOn = triggerExists();
-  if (wdOn && moOn) {
-    row('排程', 'ok', '守望者每 15 分鐘 ping、30 分鐘測模型 · 每月檢查每月 1 號');
+  if (wdOn && moOn && prop('WATCHDOG_INTERVAL', '') !== '15') {
+    row('排程', 'warn', '排程都在，但守望者間隔不是 15 分鐘——打開設定面板會重建');
+  } else if (wdOn && moOn) {
+    row('排程', 'ok', '守望者每 15 分鐘 ping、約 30 分鐘測模型 · 每月檢查每月 1 號');
   } else if (!wdOn && !moOn) {
     row('排程', 'bad', '守望者和每月檢查的排程都不見了——打開設定面板就會重建');
   } else if (!wdOn) {
@@ -329,16 +338,16 @@ function setupPage() {
   // 觸發器不會跑，這個時間就會一直變舊——12 月 10 日那次停機就是這樣。
   var lastOk = prop('WATCHDOG_LAST_OK', '');
   var fails = numProp('WATCHDOG_FAILS', 0);
-  var failNote = fails > 0 ? '（備用模型連續失敗 ' + fails + ' 次）' : '';
+  var failNote = fails > 0 ? '（模型檢查失敗計數 ' + fails + '，成功一次減一）' : '';
   if (!lastOk) {
-    row('守望者最後回報', 'warn', '還沒回報過（部署後等 30 分鐘）' + failNote);
+    row('守望者最後回報', 'warn', '還沒回報過（部署後等 15 分鐘）' + failNote);
   } else {
     var ageMin = (Date.now() - Date.parse(lastOk)) / 60000;
     if (isNaN(ageMin) || ageMin < 0) {
       row('守望者最後回報', 'warn', '回報時間看不懂：' + lastOk + failNote);
-    } else if (ageMin <= 60 && fails > 0) {
+    } else if (ageMin <= 45 && fails > 0) {
       row('守望者最後回報', 'warn', agoText(ageMin) + '前' + failNote);
-    } else if (ageMin <= 60) {
+    } else if (ageMin <= 45) {
       row('守望者最後回報', 'ok', agoText(ageMin) + '前' + failNote);
     } else {
       row('守望者最後回報', 'bad', '已經 ' + agoText(ageMin) + '沒回報——排程或授權可能停了' + failNote);
@@ -354,7 +363,9 @@ function setupPage() {
     } else {
       // 金鑰有效不代表設定的模型還在：主要模型退役時這頁以前全綠，
       // 回答卻默默全走備用模型。清單已經抓了，順便核對兩個模型。
-      const names = models.map(function (m) { return String(m.name || '').replace(/^models\//, ''); });
+      const names = models.filter(function (m) {
+        return (m.methods || []).indexOf('generateContent') !== -1;
+      }).map(function (m) { return String(m.name || '').replace(/^models\//, ''); });
       const s0 = settings();
       const missing = [];
       if (names.indexOf(s0.model) < 0) missing.push('主要模型 ' + s0.model);
@@ -362,19 +373,20 @@ function setupPage() {
       if (missing.length) {
         row('Gemini 金鑰', 'bad', '金鑰有效，但' + missing.join('、') + '不在 Google 清單裡（可能已退役，每月檢查會換）');
       } else {
-        row('Gemini 金鑰', 'ok', '有效（' + s0.model + ' / ' + s0.fallback + ' 都在）');
+        row('Gemini 金鑰', 'ok', '有效（' + s0.model + ' / ' + s0.fallback + ' 都在；未測額度）');
       }
     }
   }
   // 7. Exa 搜尋：沒設也能回答，只查有沒有設、有沒有效。測一次花一次搜尋額度。
-  if (prop('EXA', '1') === '0') {
-    row('Exa 搜尋', 'warn', '已關閉（沒開也沒關係，仍可回答）');
+  if (!toggleProp('EXA', true)) {
+    row('Exa 搜尋', 'warn', '已關閉（查核改用 Google 搜尋，仍可回答）');
   } else if (!prop('EXA_API_KEY', '')) {
-    row('Exa 搜尋', 'warn', '未設定（沒有即時搜尋，仍可回答）');
-  } else if (setupExaCachedOk()) {
+    row('Exa 搜尋', 'warn', '未設定（查核改用 Google 搜尋，仍可回答）');
+  } else if (setupExaCachedResult() !== null) {
     // 10 分鐘內測過就不要再花一次搜尋額度：這頁沒上鎖，
-    // 有人一直重新整理會把 Exa 免費額度燒光。
-    row('Exa 搜尋', 'ok', '有效（10 分鐘內測過）');
+    // 有人一直重新整理會把 Exa 免費額度燒光。失敗結果也快取。
+    if (setupExaCachedResult() === '1') row('Exa 搜尋', 'ok', '有效（10 分鐘內測過）');
+    else row('Exa 搜尋', 'bad', '無效或連不上（10 分鐘內測過；查核改用 Google 搜尋）');
   } else {
     try {
       const exa = UrlFetchApp.fetch('https://api.exa.ai/search', {
@@ -383,22 +395,28 @@ function setupPage() {
         payload: JSON.stringify({ query: 'test', type: 'auto', numResults: 1 }),
         muteHttpExceptions: true
       });
-      if (exa.getResponseCode() === 200) {
-        try { CacheService.getScriptCache().put('setup_exa_ok', String(prop('EXA_API_KEY', '').length), 600); } catch (e) {}
+      const exaOk = exa.getResponseCode() === 200;
+      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(prop('EXA_API_KEY', '')) + (exaOk ? ':1' : ':0'), 600); } catch (e) {}
+      if (exaOk) {
         row('Exa 搜尋', 'ok', '有效');
       } else {
-        row('Exa 搜尋', 'bad', '無效，Exa 回 ' + exa.getResponseCode());
+        row('Exa 搜尋', 'bad', '無效，Exa 回 ' + exa.getResponseCode() + '（查核改用 Google 搜尋）');
       }
     } catch (err) {
-      row('Exa 搜尋', 'bad', '連不上 Exa：' + err);
+      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(prop('EXA_API_KEY', '')) + ':0', 600); } catch (e) {}
+      row('Exa 搜尋', 'bad', '連不上 Exa：' + err + '（查核改用 Google 搜尋）');
     }
   }
   // 8. Healthchecks：只看有沒有設，這裡不 ping（ping 會假裝機器人還活著）。
-  row('Healthchecks', prop('HEALTHCHECKS_URL', '') ? 'ok' : 'warn',
-    prop('HEALTHCHECKS_URL', '') ? '已設定' : '未設定（沒有外部監控）');
+  const hcUrl = prop('HEALTHCHECKS_URL', '').trim();
+  if (!hcUrl) row('Healthchecks', 'warn', '未設定（沒有外部監控）');
+  else if (/^https:\/\/hc-ping\.com\//.test(hcUrl)) row('Healthchecks', 'ok', '已設定（監控網址不顯示）');
+  else row('Healthchecks', 'warn', '網址格式不對（應該是 https://hc-ping.com/ 開頭）');
   // 9. Webhook 密鑰：只看有沒有設，絕對不顯示它的值。
-  row('Webhook 密鑰', prop('WEBHOOK_TOKEN', '') ? 'ok' : 'warn',
-    prop('WEBHOOK_TOKEN', '') ? '已設定' : '未設定（webhook 沒有驗證，知道網址的人能偽造呼叫）');
+  const wt = prop('WEBHOOK_TOKEN', '');
+  if (!wt) row('Webhook 密鑰', 'bad', '未設定——機器人會拒絕所有訊息，請設定');
+  else if (wt.length < 20) row('Webhook 密鑰', 'warn', '太短（建議 20 個字元以上的隨機字串，不要用文件裡的範例）');
+  else row('Webhook 密鑰', 'ok', '已設定');
   // 10. 擁有者：設錯（複製別台的、打錯、只有空白）會把真正的擁有者鎖在
   // 設定面板外，而且其他每一列都綠。這裡只顯示有沒有設，不顯示值。
   const ownerRaw = prop('OWNER_USER_ID', '');
@@ -411,6 +429,8 @@ function setupPage() {
   } else {
     row('擁有者', 'ok', '已設定（進不去設定面板的話，刪掉 OWNER_USER_ID 重新認領）');
   }
+  // 11. LINE 後台提醒：這頁看不到 OA Manager 的開關，只能提醒。
+  row('LINE 後台提醒', 'warn', '這頁看不到：請確認 OA Manager 回應模式是 Bot、自動回應關閉、允許加入群組；Developers Console 和 OA Manager 的 Webhook 開關都要開');
   var okCount = 0;
   rows.forEach(function (r) { if (r.level === 'ok') okCount++; });
   var icon = { ok: '✅', warn: '⚠️', bad: '❌' };

@@ -8,19 +8,23 @@
 </head>
 <body>
 <h1>Privacy Policy — 查核小幫手</h1>
-<p>Last updated: December 10, 2026. Contact: jameslee0623@gmail.com</p>
+<p>Last updated: December 17, 2026. Contact: jameslee0623@gmail.com</p>
 
 <h2>What this bot does</h2>
 <p>查核小幫手 (LINE Fact-Check Bot) fact-checks messages, links, images, and videos that users send to it on LINE. It is a personal project, used in private chats and small groups.</p>
 
 <h2>What data is processed</h2>
-<p>When you ask the bot to check something, it processes the message you sent: text, links, and the images or videos you chose to share with it. To check them, the bot sends that content to Google Gemini (for analysis) and to Exa (for live web search). Article text fetched from links you share may also be sent to those services. The bot keeps a short memory of recent messages (up to 6 hours) so you can reply to a message and ask it to check that message, and it keeps group names, member names, and settings you configure in the settings panel.</p>
+<p>In groups where auto-check is on, the bot automatically checks long messages, links, images, and videos posted by members the owner has enabled — you do not have to ask each time. In private chat, and when you trigger it manually, it checks what you send it. To check content, the bot sends it to Google Gemini for analysis. For live web search it sends a search query (text only, derived from the message) to Exa; if Exa is not configured or search fails, Gemini's Google Search grounding is used instead. Article text fetched from shared links, YouTube titles/descriptions/captions, and text read from images or videos may also be sent to Gemini and used in the Exa query.</p>
+<p>To support reply-to-check, the bot keeps a short memory of recent group and private messages (text and media references, up to 6 hours, in Google Apps Script cache). It also keeps group names, member names, per-group auto-check choices, and settings configured in the settings panel, until the owner deletes them.</p>
+
+<h2>Who receives data</h2>
+<p>Google (Gemini analysis and, when used, Google Search grounding), Exa (search query text only), LINE (message delivery), the websites behind links you share (the bot fetches the article), and YouTube (the bot fetches title, description, and captions). Healthchecks, if the owner enables it, receives only timing pings, no message content.</p>
 
 <h2>What is not done with your data</h2>
-<p>Your data is not sold, not shared with advertisers, and not used for advertising. The bot does not read messages you do not send to it or ask it to check.</p>
+<p>Your data is not sold, not shared with advertisers, and not used for advertising.</p>
 
-<h2>Where data is stored</h2>
-<p>Settings and the short message memory are stored in the bot's own Google Apps Script project (Script Properties and cache). API keys are stored in the project's Script Properties and are never shown to users.</p>
+<h2>Where data is stored, and deletion</h2>
+<p>Settings, group/member names, and auto-check choices are stored in the bot's own Google Apps Script project (Script Properties) until the owner deletes them there. The short message memory expires within 6 hours. API keys are stored in Script Properties and are never shown to users. To have stored names/settings deleted, contact the owner at the email above.</p>
 
 <h2>Changes</h2>
 <p>If this policy changes, the updated version will be posted on this page.</p>
