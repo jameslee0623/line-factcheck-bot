@@ -2767,29 +2767,26 @@ function ensureMonthlyTrigger() {
 function pushLine(userId, text) {
   const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token || !userId) return false;
-  try {
-    const res = UrlFetchApp.fetch(LINE_PUSH_URL, {
-      method: 'post',
-      contentType: 'application/json',
-      headers: { Authorization: 'Bearer ' + token, 'X-Line-Retry-Key': Utilities.getUuid() },
-      payload: JSON.stringify({ to: userId, messages: [{ type: 'text', text: truncateForLine(text) }] }),
-      muteHttpExceptions: true
-    });
-    if (res.getResponseCode() !== 200) {
-      console.log('LINE push 失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
-      return false;
+  const retryKey = Utilities.getUuid();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = UrlFetchApp.fetch(LINE_PUSH_URL, {
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + token, 'X-Line-Retry-Key': retryKey },
+        payload: JSON.stringify({ to: userId, messages: [{ type: 'text', text: truncateForLine(text) }] }),
+        muteHttpExceptions: true
+      });
+      const code = res.getResponseCode();
+      if (code === 200) return true;
+      console.log('LINE push 失敗 ' + code + ': ' + res.getContentText().slice(0, 300));
+      if (code < 500) return false;
+    } catch (err) {
+      console.log('LINE push 連線失敗: ' + err);
     }
-    return true;
-  } catch (err) {
-    console.log('LINE push 連線失敗: ' + err);
-    return false;
   }
+  return false;
 }
-
-// 查核開始的提示：1:1 用 LINE 免費的讀取動畫（不花額度，回答一到就消失，
-// 最多 60 秒；只有對方正在看聊天室才看得到）；群組不支援讀取動畫，
-// 開關開了就推一則「查詢中... 請稍候」（推播按成員數計額度）。
-// 提示失敗絕不擋住查核。
 function showChecking(chatId, isGroup, s) {
   const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token || !chatId) return;
@@ -3014,28 +3011,34 @@ function ensureWatchdogTrigger() {
 // 模型自己寫的「資料來源：」清單編號常常對不上（會漏 [1]、多出沒引用的編號），
 // 機器人有真正的來源時，先把模型寫的那段拿掉，再附上真正的清單。
 function stripModelSources(text) {
-  // 模型自己寫的來源清單有幾種開頭寫法（**資料來源：**、## 資料來源如下：）
-  // 都要拿掉，機器人附真的清單。但只有後面真的是清單形狀（- 開頭、
-  // 編號、帶網址）才切：正文裡「參考資料：疾管署指出…」是內容，不能切掉後半。
+  // 模型自己寫的來源清單要拿掉，機器人附真的清單。但標題同一行
+  // 後面是正文（參考資料：疾管署指出…）就不是清單，後面接編號
+  // 理由也不能切——切了整段答案會消失。
   const t = text || '';
-  const re = /(^|\n)[#>*\s]*(資料來源|參考資料|參考來源)(如下)?\s*\*{0,2}\s*([：:]|(?=\n))/g;
+  const re = /(^|\n|。)[#>*\s]*(資料來源|參考資料|參考來源)(如下)?\s*\*{0,2}\s*([：:]|(?=\n))/g;
+  const listLine = /^\s*(-|•|\*|>|\d+[.、)]|[０-９]+[.、)]|\(\d+\)|（\d+）|\[\d+\]|https?:\/\/)/;
   let m;
   while ((m = re.exec(t)) !== null) {
     const tail = t.slice(m.index + m[0].length);
-    // 清單形狀只看標題後前 3 行（或同一行）：正文「參考資料：疾管署指出…」
-    // 後面接編號理由不是來源清單，不能整段切掉。
-    const near = tail.split('\n').slice(0, 2).join('\n');
-    if (!/(^|\n)\s*(-|•|\d+[.、]|\[\d+\]|https?:\/\/)/.test(near) &&
-        !/^\s*\[\d+\]/.test(tail)) continue;
-    let body = t.slice(0, m.index).trim();
-    // 清單後面接的系統註記（截斷/被擋/無法搜尋）要留著，不能跟清單一起切掉。
+    const lines = tail.split('\n');
+    const sameLine = (lines[0] || '').trim();
+    let isList = false;
+    if (sameLine) {
+      isList = listLine.test(sameLine);
+    } else {
+      let idx = 1;
+      if (idx < lines.length && !lines[idx].trim()) idx++;
+      if (idx < lines.length && listLine.test(lines[idx])) isList = true;
+      else if (idx + 1 < lines.length && /[：:]\s*$/.test(lines[idx]) && listLine.test(lines[idx + 1])) isList = true;
+    }
+    if (!isList) continue;
+    let body = (t.slice(0, m.index) + (m[1] === '。' ? '。' : '')).trim();
     const note = tail.match(/（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）/);
     if (note) body = (body ? body + '\n' : '') + note[0];
     return body;
   }
   return text;
 }
-
 function formatSourceList(items) {
   return items.map(function (it, i) {
     // 標題限長、壓一行：超長 SEO 標題會讓來源清單爆掉被截斷切一半。
@@ -3710,7 +3713,13 @@ function truncateForLine(text, s) {
       sources = sources.slice(0, lastLine);
     }
     if (sources.length < max - 100) {
-      return safeSlice(t.slice(0, srcAt), max - sources.length - 2) + '……' + sources;
+      const kept = (sources.match(/\n- /g) || []).length;
+      let body = safeSlice(t.slice(0, srcAt), max - sources.length - 2);
+      body = body.replace(/\[(\d+)\]/g, function (mm, n) {
+        return parseInt(n, 10) <= kept ? mm : '';
+      });
+      if (!kept) return body + '……';
+      return body + '……' + sources;
     }
   }
   return safeSlice(t, max - 2) + '……';
