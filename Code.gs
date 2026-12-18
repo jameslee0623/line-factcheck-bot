@@ -2846,7 +2846,7 @@ function attachSources(text, items, limit, showSources, indexMap) {
     const list = citationNums(nums);
     if (!list) return m;
     if (list.every(function (v) { return v > 20; })) return m; // [42]/[2024] 是內容；[0] 是壞引用
-    if (!indexMap && list.every(function (v) { return v <= items.length; })) return m;
+    if (!indexMap && list.every(function (v) { return v >= 1 && v <= items.length; })) return m;
     const mapped = [];
     for (let i = 0; i < list.length; i++) {
       const v = indexMap ? indexMap[list[i]] : list[i];
