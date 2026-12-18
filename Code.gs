@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.35';
+const SCRIPT_VERSION = '1.3.36';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -577,12 +577,12 @@ function savePanelState(ownerId, st) {
   setProp('PANEL_' + ownerId, JSON.stringify(st));
 }
 
-function clearPanelState(ownerId) {
+function clearPanelState(ownerId, force) {
   const cur = prop('PANEL_' + ownerId, '');
   if (!cur || cur === '{}') return;
   try {
     const st = JSON.parse(cur);
-    if (st.ts && CURRENT_EVENT_TS && CURRENT_EVENT_TS < st.ts - 1000) return; // 舊事件不能清新狀態
+    if (!force && st.ts && CURRENT_EVENT_TS && CURRENT_EVENT_TS < st.ts - 1000) return; // 舊事件不能清新狀態
   } catch (e) {}
   savePanelState(ownerId, {});
 }
@@ -803,7 +803,9 @@ function allowMapInner(groupId, raw) {
   let parsed = readChunkedJson('ALLOW_' + groupId);
   // readChunkedJson 壞掉回 {} 跟空名單分不出來：有原始值但解析不出
   // 任何鍵、且原始值不是 {} 時當損壞（下面統一處理）。
-  if (parsed && !Object.keys(parsed).length && prop('ALLOW_' + groupId, '') && prop('ALLOW_' + groupId, '') !== '{}') parsed = null;
+  if (parsed && !Object.keys(parsed).length &&
+      ((prop('ALLOW_' + groupId, '') && prop('ALLOW_' + groupId, '') !== '{}') ||
+       prop('ALLOW_' + groupId + '_META', '') || prop('ALLOW_' + groupId + '_CHUNKS', ''))) parsed = null;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     // 名單壞掉（手動改屬性打錯字、寫成 null/陣列）不能默默變成「全部人都可以」：
     // 那會讓被關掉的人恢復自動查核。壞掉就先全部關，並記在 log 裡（一次執行只記一次）。
@@ -831,7 +833,8 @@ function setAllowedInner(groupId, userId, on) {
   // 擁有者手動修的時候要跟第一次建立一樣先把已知成員設為開，
   // 不然他開一個人、其他人默默全關。損壞判斷跟 allowMap 一致。
   const rawAllow = prop('ALLOW_' + groupId, '');
-  let corrupt = false;
+  let corrupt = !!(map && !Object.keys(map).length &&
+    (prop('ALLOW_' + groupId + '_META', '') || prop('ALLOW_' + groupId + '_CHUNKS', '')));
   if (rawAllow) {
     try { const p = JSON.parse(rawAllow); corrupt = !p || typeof p !== 'object' || Array.isArray(p); }
     catch (e) { corrupt = true; }
@@ -1289,6 +1292,7 @@ function hostOf(url) {
   // IDNA 忽略字元（零寬空白等）瀏覽器會拿掉，比對前也要拿掉。
   host = host.normalize('NFKC').replace(/[。．｡]/g, '.')
     .replace(/[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]/g, '').replace(/[\u{E0100}-\u{E01EF}]/gu, '').replace(/\.+$/, '');
+  host = host.toLowerCase();
   if (host.slice(0, 4) === 'www.') host = host.slice(4);
   return host;
 }
@@ -1642,8 +1646,8 @@ function getDenylist() {
   }
   decodeDenylist(text).forEach(function (d) {
     // 讀的時候再驗一次：舊名單裡的共用主機母網域/政府學術網域不能擋人。
-    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) return;
-    if (/\.(gov|edu)(\.[a-z]{2})?$/.test(d)) return;
+    if (!/^[a-z0-9.-]+\.([a-z]{2,}|xn--[a-z0-9-]+)$/.test(d)) return;
+    if (/^(gov|edu)(\.[a-z]{2})?$/.test(d) || /^[^.]+\.(gov|edu)$/.test(d)) return; // 只擋母網域，特定子網域照名單
     if (['pixnet.net','fc2.com','wordpress.com','blogspot.com','github.io','tumblr.com','medium.com','substack.com','youtube.com','facebook.com','pages.dev','netlify.app','vercel.app','web.app','weebly.com','jimdosite.com','squarespace.com','tistory.com','rentry.co','blogger.com','appspot.com','herokuapp.com','azurewebsites.net','onrender.com','workers.dev','neocities.org','bitbucket.io','google.com','instagram.com','twitter.com','x.com','notion.site','sites.google.com','blog.fc2.com','line.me','wikipedia.org'].indexOf(d) !== -1) return;
     if (/^(go|gob|govt|gov|edu|ac|co|com|org|net|sch)\.[a-z]{2}$/.test(d)) return;
     if (TIER1_DOMAINS.indexOf(d) !== -1 || TIER2_DOMAINS.indexOf(d) !== -1) return;
@@ -2406,8 +2410,10 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   // （查文字本身，影片內容讀不到會在問題裡明講）。以前只看第一個網址，
   // 一個 Facebook 影片連結就能讓整段長謠言不查。
   if (text.length >= s.autoMinChars) {
-    const noUrls = text.replace(/https?：\/\/[^\s]+/gi, '').replace(/https?:\/\/[^\s]+/gi, '').trim();
-    if (noUrls.length >= 20) return true;
+    let noUrls = text;
+    (text.match(/https?:\/\/[^\s]+/gi) || []).forEach(function (u) { noUrls = noUrls.replace(cleanUrl(u), ' '); });
+    noUrls = noUrls.trim();
+    if (noUrls.length >= Math.min(20, s.autoMinChars)) return true;
     // 裸長連結走下面連結判斷，不要因為網址長就自動查
   }
   // 短訊息：有連結才查；影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
@@ -2469,7 +2475,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (text === '提示詞') {
     savePanelState(userId, { step: 'await_prompt' });
-    if (!replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark, '提示詞'), '卡片打不開。請直接傳送新的提示詞給我（{ANSWER_LIMIT} 不要刪掉），或傳送「取消」離開。')) clearPanelState(userId);
+    if (!replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark, '提示詞'), '卡片打不開。請直接傳送新的提示詞給我（{ANSWER_LIMIT} 不要刪掉），或傳送「取消」離開。')) clearPanelState(userId, true);
     return true;
   }
 
@@ -2625,17 +2631,17 @@ function handlePostback(ev) {
       : key === 'MAX_SOURCES' ? '1 到 10，例如：10'
       : key === 'REMEMBER_HOURS' ? '1 到 6，例如：6'
       : key === 'REMEMBER_COUNT' ? '5 到 50，例如：20' : '例如：500';
-    if (!replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark), '目前的數字是 ' + cur + '（' + hint + '）。請直接傳送新的數字給我，或傳送「取消」離開。')) clearPanelState(userId);
+    if (!replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark), '目前的數字是 ' + cur + '（' + hint + '）。請直接傳送新的數字給我，或傳送「取消」離開。')) clearPanelState(userId, true);
     return;
   }
   if (p[1] === 'prompt') {
     savePanelState(userId, { step: 'await_prompt' });
-    if (!replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark, '提示詞'), '卡片打不開。請直接傳送新的提示詞給我（{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉），或傳送「取消」離開。')) clearPanelState(userId);
+    if (!replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark, '提示詞'), '卡片打不開。請直接傳送新的提示詞給我（{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉），或傳送「取消」離開。')) clearPanelState(userId, true);
     return;
   }
   if (p[1] === 'triggers') {
     savePanelState(userId, { step: 'await_triggers' });
-    if (!replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,?fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark, '觸發詞'), '目前的觸發詞是：' + s.triggers.join(',') + '。請直接傳送新的觸發詞給我（用逗號分開），或傳送「取消」離開。')) clearPanelState(userId);
+    if (!replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,?fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark, '觸發詞'), '目前的觸發詞是：' + s.triggers.join(',') + '。請直接傳送新的觸發詞給我（用逗號分開），或傳送「取消」離開。')) clearPanelState(userId, true);
     return;
   }
   if (p[1] === 'groups') {
@@ -3333,7 +3339,11 @@ function watchdogAlert(ownerId, message, kind) {
 function watchdogCheck() {
   ensureMonthlyTrigger();
   const lastMonthly = Date.parse(prop('MONTHLY_LAST_RUN', '') || '');
-  if (lastMonthly && Date.now() - lastMonthly > 35 * 86400000) monthlyModelCheck(); // 漏跑補跑
+  if (lastMonthly && Date.now() - lastMonthly > 35 * 86400000 &&
+      !CacheService.getScriptCache().get('monthly-catchup')) {
+    CacheService.getScriptCache().put('monthly-catchup', '1', 86400);
+    monthlyModelCheck(); // 漏跑補跑，一天最多一次
+  }
   const s = settings();
   const key = propTrim('GEMINI_API_KEY', '');
   if (!key) {
