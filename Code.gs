@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.27';
+const SCRIPT_VERSION = '1.3.28';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -262,13 +262,13 @@ function setupLineData(lineToken, ownUrl) {
   } catch (e) {}
   const out = { code: 0, botName: '', whCode: 0, endpointPath: '', active: true, tokenMatch: false, hasEndpoint: false };
   try {
-    const info = UrlFetchApp.fetch(LINE_API_BASE + 'info', {
+    const info = UrlFetchApp.fetch(LINE_API_BASE + 'info', { timeoutSeconds: 15,
       method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
     });
     out.code = info.getResponseCode();
     if (out.code === 200) {
       try { out.botName = JSON.parse(info.getContentText()).displayName || ''; } catch (e) {}
-      const wh = UrlFetchApp.fetch(LINE_API_BASE + 'channel/webhook/endpoint', {
+      const wh = UrlFetchApp.fetch(LINE_API_BASE + 'channel/webhook/endpoint', { timeoutSeconds: 15,
         method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
       });
       out.whCode = wh.getResponseCode();
@@ -414,7 +414,7 @@ function setupPage() {
         method: 'post', contentType: 'application/json',
         headers: { 'x-api-key': propTrim('EXA_API_KEY', '') },
         payload: JSON.stringify({ query: 'test', type: 'auto', numResults: 1 }),
-        muteHttpExceptions: true
+        muteHttpExceptions: true, timeoutSeconds: 30
       });
       const exaOk = exa.getResponseCode() === 200;
       try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(propTrim('EXA_API_KEY', '')) + (exaOk ? ':1' : ':0'), exaOk ? 21600 : 600); } catch (e) {}
@@ -457,7 +457,7 @@ function setupPage() {
   var denyCount = Object.keys(getDenylist()).length;
   var denyParsed = Date.parse(listsUpdated);
   if (!denyMeta.total && !listsUpdated) row('不可靠來源名單', 'warn', '還沒載入（每月檢查會更新；想馬上載入可在編輯器跑 updateCredibilityLists）');
-  else if (!denyCount) row('不可靠來源名單', 'bad', '名單讀出來是空的（格子遺失或損壞），搜尋過濾沒有作用，請在編輯器重跑 updateCredibilityLists');
+  else if (!denyCount || (denyMeta.total && denyCount < denyMeta.total * 0.9)) row('不可靠來源名單', 'bad', '名單讀出來是空的（格子遺失或損壞），搜尋過濾沒有作用，請在編輯器重跑 updateCredibilityLists');
   else if (!listsUpdated || isNaN(denyParsed) || denyParsed > Date.now()) row('不可靠來源名單', 'warn', denyCount + ' 個網域，但更新日期不對（' + (listsUpdated || '沒寫') + '）');
   else {
     var denyAge = (Date.now() - denyParsed) / 86400000;
@@ -592,7 +592,7 @@ function lineGet(path, token) {
   try {
     const res = UrlFetchApp.fetch(LINE_API_BASE + path, {
       headers: { Authorization: 'Bearer ' + token },
-      muteHttpExceptions: true
+      muteHttpExceptions: true, timeoutSeconds: 15
     });
     if (res.getResponseCode() !== 200) return null;
     return JSON.parse(res.getContentText());
@@ -623,7 +623,10 @@ function readChunkedJson(base) {
   return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
 }
 function chunkedRawKey(base) {
-  return prop(base + '_META', '') + '|' + prop(base + '_CHUNKS', '') + '|' + prop(base, '');
+  const meta = jsonProp(base + '_META', null);
+  let sig = '';
+  if (meta && meta.gen) sig = denyHash(prop(base + '_' + meta.gen + '_0', '') + prop(base + '_' + meta.gen + '_' + ((meta.count || 1) - 1), ''));
+  return prop(base + '_META', '') + '|' + sig + '|' + prop(base + '_CHUNKS', '') + '|' + prop(base, '');
 }
 function deleteChunkedJson(base) {
   const props = PropertiesService.getScriptProperties();
@@ -638,6 +641,7 @@ function writeChunkedJson(base, obj) {
   const bytes = (function () { try { return Utilities.newBlob(json).getBytes().length; } catch (e) { return json.length * 3; } })();
   const props = PropertiesService.getScriptProperties();
   if (bytes < 8000) {
+    try { props.deleteProperty(base + '_META'); } catch (e) {}
     setProp(base, json);
     // 小名單寫回單格後清掉分片，避免讀到舊分片
     try { Object.keys(props.getProperties()).forEach(function (k) {
@@ -693,6 +697,9 @@ function learnGroupAndMember(src) {
   // 就刷新計時，舊成員和群組的名字永遠不會更新。
   const stale = function (key) { return !learnedAt[key] || Date.now() - learnedAt[key] > 30 * 86400000; };
   function markLearned(key) {
+    // 鎖裡重讀合併：並行學習不能用舊快照蓋掉別人的時間戳。
+    const fresh = readChunkedJson('LEARNED_AT');
+    Object.keys(fresh).forEach(function (k) { if (!learnedAt[k] || fresh[k] > learnedAt[k]) learnedAt[k] = fresh[k]; });
     learnedAt[key] = Date.now();
     // 每成員一筆會塞爆 9KB：超過就丟最舊的一半（那些名字提早刷新，
     // 代價只是多打一次 LINE 接口），不能讓寫入永遠失敗、每則訊息重抓。
@@ -781,7 +788,7 @@ function allowMap(groupId) {
   return map ? Object.assign({}, map) : map;
 }
 function allowMapInner(groupId, raw) {
-  if (raw === '||') return null; // 沒設名單 = 全部人都可以（原本的行為）
+  if (raw === '|||') return null; // 沒設名單 = 全部人都可以（原本的行為）
   let parsed = readChunkedJson('ALLOW_' + groupId);
   // readChunkedJson 壞掉回 {} 跟空名單分不出來：有原始值但解析不出
   // 任何鍵、且原始值不是 {} 時當損壞（下面統一處理）。
@@ -827,7 +834,7 @@ function setAllowedInner(groupId, userId, on) {
     if (corrupt) Object.keys(map).forEach(function (id) { if (!map[id]) delete map[id]; });
   }
   if (on) map[userId] = true; else delete map[userId];
-  writeChunkedJson('ALLOW_' + groupId, map);
+  if (!writeChunkedJson('ALLOW_' + groupId, map)) throw new Error('allow list too large');
 }
 
 function setAllAllowed(groupId, on) {
@@ -840,8 +847,7 @@ function setAllAllowedInner(groupId, on) {
     deleteChunkedJson('ALLOW_' + groupId);
     return;
   }
-  deleteChunkedJson('ALLOW_' + groupId);
-  setProp('ALLOW_' + groupId, '{}');
+  writeChunkedJson('ALLOW_' + groupId, {}); // 先寫空名單再清分片，中途被殺不會變全部開啟
 }
 
 // ---------- 連結 ----------
@@ -931,7 +937,7 @@ function fetchLinkText(url) {
         return '';
       }
       res = UrlFetchApp.fetch(current, {
-        muteHttpExceptions: true, followRedirects: false,
+        muteHttpExceptions: true, followRedirects: false, timeoutSeconds: 30,
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LINEFactCheckBot/1.0)', 'Accept-Language': 'zh-TW,zh;q=0.9' }
       });
       const code = res.getResponseCode();
@@ -1062,7 +1068,7 @@ function fetchYouTubeTranscript(url) {
       method: 'post',
       contentType: 'application/json',
       payload: JSON.stringify({ context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38' } }, videoId: id }),
-      muteHttpExceptions: true
+      muteHttpExceptions: true, timeoutSeconds: 45
     });
     if (res.getResponseCode() === 200) {
       try { if (res.getContent().length <= 3000000) player = JSON.parse(res.getContentText()); } catch (e) { player = null; }
@@ -1099,7 +1105,7 @@ function fetchYouTubeTranscript(url) {
   }
   try {
     const capUrl = /[?&]fmt=/.test(track.baseUrl) ? track.baseUrl.replace(/([?&])fmt=[^&]*/, '$1fmt=json3') : track.baseUrl + (track.baseUrl.indexOf('?') === -1 ? '?fmt=json3' : '&fmt=json3');
-    const cap = UrlFetchApp.fetch(capUrl, { muteHttpExceptions: true });
+    const cap = UrlFetchApp.fetch(capUrl, { muteHttpExceptions: true, timeoutSeconds: 30 });
     if (cap.getResponseCode() !== 200) {
       console.log('YouTube 字幕下載失敗，狀態碼：' + cap.getResponseCode());
       // 字幕軌明明有，檔案卻下載不到：狀態是「讀不到」，不是「沒有字幕」。
@@ -1109,7 +1115,7 @@ function fetchYouTubeTranscript(url) {
     const capJson = JSON.parse(cap.getContentText());
     const parts = [];
     (capJson.events || []).forEach(function (ev) {
-      const segs = (ev.segs || []).map(function (seg) { return seg.utf8 || ''; }).join('');
+      const segs = (ev.segs || []).map(function (seg) { return decodeHtmlEntities(seg.utf8 || ''); }).join('');
       if (segs) parts.push(segs);
     });
     // 字幕跟文章內文一樣設上限：幾小時的影片字幕幾十萬字，整份送去濃縮
@@ -1149,7 +1155,7 @@ function pickCaptionTrack(tracks) {
 // oEmbed 拿標題：公開接口，不用 key。
 function fetchYouTubeTitle(id) {
   try {
-    const res = UrlFetchApp.fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id) + '&format=json', { muteHttpExceptions: true });
+    const res = UrlFetchApp.fetch('https://www.youtube.com/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id) + '&format=json', { muteHttpExceptions: true, timeoutSeconds: 15 });
     if (res.getResponseCode() !== 200) return '';
     return JSON.parse(res.getContentText()).title || '';
   } catch (err) {
@@ -1204,6 +1210,9 @@ function linkEnrichment(url, s, messageText) {
     // 開關關掉也要跟模型講，不然它只看網址就猜文章內容。
     return { extra: '\n\n（連結內文抓取已關閉：沒有文章內容，請不要猜文章寫了什麼，只能根據搜尋結果和上面打的文字判斷。）', searchText: '' };
   }
+  if (hostMatches(hostOf(url), 'youtube.com') || hostMatches(hostOf(url), 'youtu.be')) {
+    return { extra: '\n\n（這是 YouTube 頁面，不是影片，讀不到內容，請不要猜。）', searchText: '' };
+  }
   let page = fetchLinkText(url);
   // 登入牆/同意頁（Facebook、Instagram 貼文常回 200 的登入頁）：抓到的
   // 不是文章，是「請登入」樣板，拿去當內文只會得到自信的錯誤查核。
@@ -1212,12 +1221,12 @@ function linkEnrichment(url, s, messageText) {
   // 不算——講登入詐騙的短新聞會同時有登入和 facebook，不能誤殺。
   const pageHost = hostOf(url);
   const socialHost = hostMatches(pageHost, 'facebook.com') || hostMatches(pageHost, 'instagram.com');
-  if (page && page.length < 400 && /(log ?in|sign ?in|登入)/i.test(page) &&
+  if (page && page.length < 2000 && /(log ?in|sign ?in|登入)/i.test(page) &&
       /(create (an )?account|sign ?up|註冊|忘記密碼|forgot (your )?password)/i.test(page) &&
       (socialHost || /(password|密碼|email|電子郵件|帳號)/i.test(page))) page = '';
   // 機器人驗證/同意牆（Cloudflare、cookie 同意、付費牆）回 200 也不是文章。
   // 只看開頭：文章中段提到這些詞是內容，不是牆。
-  if (page && page.length < 800 &&
+  if (page && page.length < 3000 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
@@ -1295,7 +1304,7 @@ function isChinaTopic(text) {
   // 先拿掉台灣本地同名詞：香港腳、中國信託、中國醫藥大學、上海商銀、
   // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
   const t = String(text || '')
-    .replace(/Chinese New Year|Chinese Taipei|中國廣播公司|大陸工程|香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|中國功夫|中國時報|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|大陸漂移|中美洲|重慶小麵|澳門蛋撻|China Airlines/gi, '');
+    .replace(/Chinese New Year|Chinese Taipei|中國廣播公司|大陸工程|香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|中國功夫|中國時報|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|大陸漂移|中美洲|重慶小麵|澳門蛋撻|中国广播公司|大陆工程|香港脚|香港奶茶|中国信托|中国医药大学|中国文化大学|中国科技大学|中国国民党|中国钢铁|中国人寿|中国菜|中国结|中国功夫|中国时报|北京烤鸭|上海生煎包|上海商业储蓄银行|上海商银|大陆妹|大陆冷气|大陆法系|大陆漂移|中美洲|重庆小面|澳门蛋挞|China Airlines/gi, '');
   return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|廣州|广州|杭州|成都|重慶|重庆|南京|天津|西安|抖音|微信|支付寶|支付宝|小紅書|小红书|百度|騰訊|腾讯|廈門|廣東|微博|共軍|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军|中華人民共和國|中华人民共和国|港府|對岸|对岸|陸方|陆方|台灣海峽|台湾海峡|厦门|广东|国台办|一国两制|共军|共机|港版国安法|\bChina\b|\bChinese\b|\bCCP\b|\bBeijing\b|\bShanghai\b|\bHong Kong\b|\bMacau\b|\bXinjiang\b|\bTibet\b|\bTaiwan Strait\b/i.test(t);
 }
 function isBlockedSource(url) {
@@ -1429,7 +1438,7 @@ function updateCredibilityListsInner() {
     return true;
   }
   try {
-    const res = UrlFetchApp.fetch(CRED1_URL, { muteHttpExceptions: true, timeoutSeconds: 60 });
+    const res = UrlFetchApp.fetch(CRED1_URL, { muteHttpExceptions: true, timeoutSeconds: 30 });
     if (res.getResponseCode() === 200) {
       const data = JSON.parse(res.getContentText());
       const credSeen = {};
@@ -1445,7 +1454,7 @@ function updateCredibilityListsInner() {
     console.log('CRED-1 下載失敗: ' + e);
   }
   try {
-    const res = UrlFetchApp.fetch(UBLACKLIST_URL, { muteHttpExceptions: true, timeoutSeconds: 60 });
+    const res = UrlFetchApp.fetch(UBLACKLIST_URL, { muteHttpExceptions: true, timeoutSeconds: 30 });
     if (res.getResponseCode() === 200) {
       const ubSeen = {};
       res.getContentText().split('\n').forEach(function (line) {
@@ -1460,7 +1469,7 @@ function updateCredibilityListsInner() {
     console.log('uBlacklist 下載失敗: ' + e);
   }
   try {
-    const res = UrlFetchApp.fetch(TERMINATOR_URL, { muteHttpExceptions: true, timeoutSeconds: 60 });
+    const res = UrlFetchApp.fetch(TERMINATOR_URL, { muteHttpExceptions: true, timeoutSeconds: 30 });
     if (res.getResponseCode() === 200) {
       const farmSeen = {};
       parseTerminatorList(res.getContentText()).forEach(function (d) { if (addDomain(d, farmSeen)) farmn++; });
@@ -1531,7 +1540,7 @@ function writeDenylist(domains, cred1n, ubn, farmn) {
   // META.gen 指向新槽。中途被打斷，讀的還是舊槽完整名單，不會新舊混合。
   // 名單太大（兩槽會超過屬性總量）才退回原地覆寫。
   const oldChars = oldMeta.chars || 0;
-  if (oldChars + joined.length > 420000 && joined.length > 200000) {
+  if (oldMeta.gen && oldChars + joined.length > 420000 && joined.length > 200000) {
     console.log('可信度名單太大（新 ' + joined.length + ' + 舊 ' + oldChars + '），寫入會超過屬性總量，保留舊名單');
     return false;
   }
@@ -1564,14 +1573,14 @@ function writeDenylist(domains, cred1n, ubn, farmn) {
     // 寫到一半失敗（屬性總量上限等）：名單可能是新舊混合，但不要讓
     // 每月檢查整段死掉；不蓋日期，下次更新會再試。
     console.log('可信度名單寫入失敗，下次更新再試：' + e);
-    if (!metaFlipped && oldMeta.gen) {
+    if (!metaFlipped && useSlot) {
       // 翻槽前失敗且舊名單在槽裡：清掉寫一半的新格，不要佔著總量。
       try { chunks.forEach(function (ch, i) { props.deleteProperty(prefix + i); }); } catch (e3) {}
     }
-    _denyCache = null;
+    _denyCache = null; _denyCacheUpdated = null;
     return metaFlipped; // 已翻槽 = 新名單已生效，後段失敗不算更新失敗
   }
-  _denyCache = null;
+  _denyCache = null; _denyCacheUpdated = null;
   console.log('可信度名單已更新：CRED-1 ' + cred1n + ' 個，uBlacklist ' + ubn + ' 個，內容農場 ' + farmn + ' 個，去重後 ' + domains.length + ' 個，' + chunks.length + ' 格');
   return true;
 }
@@ -1662,7 +1671,7 @@ function exaSearch(query, s) {
       contentType: 'application/json',
       headers: { 'x-api-key': key },
       payload: JSON.stringify({ query: safeSlice(query, max), type: 'auto', numResults: Math.min(20, Math.max(SEARCH_MAX_RESULTS, ((s && s.maxSources) || 8) * 2)), userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
-      muteHttpExceptions: true
+      muteHttpExceptions: true, timeoutSeconds: 30
     });
     if (res.getResponseCode() !== 200) {
       console.log('Exa 搜尋失敗: ' + res.getResponseCode());
@@ -1713,6 +1722,7 @@ function exaSearch(query, s) {
       results.push(item);
     });
     console.log('Exa 搜尋：找到 ' + results.length + ' 則結果');
+    if (!results.length && rawResults.length) results.allInvalid = true; // 有結果但全壞：不能改開 grounding
     return results;
   } catch (err) {
     console.log('Exa 搜尋失敗: ' + err);
@@ -1734,13 +1744,17 @@ function firstUrl(text) {
 }
 function removeUrl(text, url) {
   if (!url) return text || '';
-  return (text || '').replace(url, ' ').replace(url.replace('://', '：//'), ' ');
+  return (text || '').split(url).join(' ').split(url.replace('://', '：//')).join(' ');
 }
 function sameLink(a, b) {
   if (!a || !b) return false;
   const ya = youtubeVideoId(a), yb = youtubeVideoId(b);
   if (ya && yb) return ya === yb;
-  return hostOf(a) === hostOf(b) && urlPath(a).replace(/\/$/, '') === urlPath(b).replace(/\/$/, '');
+  const q = function (u) {
+    const m = String(u).match(/\?([^#]*)/);
+    return m ? m[1].split('&').filter(function (p) { return p && !/^(utm_|fbclid|gclid|ref=)/i.test(p); }).sort().join('&') : '';
+  };
+  return hostOf(a) === hostOf(b) && urlPath(a).replace(/\/$/, '') === urlPath(b).replace(/\/$/, '') && q(a) === q(b);
 }
 function userLinkEnrichment(userWords, excludeUrl, s) {
   const userUrl = firstUrl(userWords);
@@ -1775,6 +1789,7 @@ function cleanUrl(rawUrl) {
       else if (tail.length > 20 && /[。！？嗎呢吧啊喔]/.test(tail)) url = url.slice(0, cjk); // 長中文 slug 是文章標題，不要切成首頁；帶句尾詞的才是黏的句子
     }
   }
+  url = url.replace(/([?&][^=&#]+=\d+)([\u4e00-\u9fff][^\s]*)$/, '$1');
   if (!hostOf(url)) return ''; // https://... 這種佔位字不是連結
   let prev = '';
   while (url !== prev) {
@@ -1880,7 +1895,12 @@ function doPost(e) {
     const ownerId0 = settings().ownerId;
     const isOwnerDm = function (ev) {
       const src = ev.source || {};
-      return src.type === 'user' && ownerId0 && src.userId === ownerId0;
+      if (!(src.type === 'user' && ownerId0 && src.userId === ownerId0)) return false;
+      // 只有面板相關的擁有者 DM 才跳過群組事件；慢查核照原順序，
+      // 不能讓群組 replyToken 等幾分鐘。
+      if (ev.type !== 'message' || !ev.message || ev.message.type !== 'text') return false;
+      const t = (ev.message.text || '').trim();
+      return isPanelTrigger(t) || t === '取消' || t === '群組' || t === '提示詞' || /^字數\s+\d+$/.test(t) || !!panelState(ownerId0).step;
     };
     events.filter(function (ev) { return ev.type === 'postback' || isOwnerDm(ev); }).forEach(handleEvent);
     events.filter(function (ev) { return ev.type !== 'postback' && !isOwnerDm(ev); }).forEach(handleEvent);
@@ -1982,6 +2002,7 @@ function findRecentMessage(chatId, messageId, s) {
 function handleEvent(ev) {
   try {
     handleEventInner(ev);
+    if (ev && ev.replyToken) markEventDone(ev.replyToken); // 沉默事件也算處理完，重送不要重跑
   } catch (e) {
     console.log('handleEvent 失敗: ' + e);
     try {
@@ -2208,7 +2229,11 @@ function handleEventInner(ev) {
     // 連結：YouTube 抓字幕稿，其他一般連結抓內文，其他影片連結不抓
     let q = question;
     let searchText = question;
-    const linkUrl = firstUrl(q);
+    let linkUrl = firstUrl(q);
+    if (linkUrl && isVideoUrl(linkUrl) && !isYouTubeUrl(linkUrl)) {
+      const all = q.match(/https?:\/\/[^\s]+/gi) || [];
+      for (let i = 0; i < all.length; i++) { const u = cleanUrl(all[i]); if (u && !isVideoUrl(u)) { linkUrl = u; break; } }
+    }
     // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜
     if (linkUrl && isVideoUrl(linkUrl) && !isYouTubeUrl(linkUrl) && removeUrl(question, linkUrl).trim() === '') {
       replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
@@ -2340,8 +2365,11 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   // 一個 Facebook 影片連結就能讓整段長謠言不查。
   if (text.length >= s.autoMinChars) return true;
   // 短訊息：有連結才查；影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
-  const url = firstUrl(text);
-  if (url) return !isVideoUrl(url) || isYouTubeUrl(url);
+  const urls = text.match(/https?:\/\/[^\s]+/gi) || [];
+  for (let i = 0; i < urls.length; i++) {
+    const u = cleanUrl(urls[i]);
+    if (u && (!isVideoUrl(u) || isYouTubeUrl(u))) return true;
+  }
   return false;
 }
 
@@ -2908,22 +2936,45 @@ function verifyModelCode(name, key) {
     return { ok: true, code: 200, body: '' };
   } catch (e) {
     console.log('verifyModel ' + name + ' 連線失敗: ' + e);
+    recordGeminiCall(name);
     return { ok: false, code: 0, body: '' };
   }
 }
 
 // 每月通知推播失敗不能默默消失（下次檢查是一個月後）：存起來，
 // 守望者下次跑時補推。
+function pendingNotices() {
+  const raw = prop('MONTHLY_NOTICE_PENDING', '');
+  if (!raw) return [];
+  try {
+    const p = JSON.parse(raw);
+    if (Array.isArray(p)) return p.filter(function (n) { return n && n.text; });
+    if (typeof p === 'string' && p) return [{ ts: Date.now(), text: p }];
+    return [];
+  } catch (e) { return [{ ts: Date.now(), text: raw }]; } // 舊版純文字格式
+}
 function monthlyPush(ownerId, message) {
-  if (!ownerId) return;
-  if (pushLine(ownerId, message)) return;
-  let list = [];
-  try { list = JSON.parse(prop('MONTHLY_NOTICE_PENDING', '[]')); } catch (e) {}
-  if (!Array.isArray(list)) list = list ? [String(list)] : [];
+  if (ownerId && pushLine(ownerId, message)) return;
+  const list = pendingNotices();
   list.push({ ts: Date.now(), text: message.slice(0, 900) });
   safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(list.slice(-5)));
 }
+function drainPendingNotices(ownerId) {
+  if (!ownerId) return;
+  let pending = pendingNotices().filter(function (n) { return Date.now() - (n.ts || 0) < 7 * 86400000 && (n.ts || 0) <= Date.now(); });
+  if (!pending.length) return;
+  const failed = [];
+  pending.forEach(function (n) { if (!pushLine(ownerId, n.text)) failed.push(n); });
+  // 推完才寫回失敗的 + 期間新進來的，鎖裡合併避免蓋掉
+  withLock(function () {
+    const cur = pendingNotices().filter(function (n) {
+      return pending.every(function (p) { return p.ts !== n.ts || p.text !== n.text; });
+    });
+    safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(cur.concat(failed).slice(-5)));
+  }, false);
+}
 function monthlyModelCheck() {
+  const monthlyStart = Date.now();
   const s = settings();
   const key = propTrim('GEMINI_API_KEY', '');
   const models = listModels(true); // 每月檢查不吃 ?setup 的失敗快取
@@ -2934,9 +2985,11 @@ function monthlyModelCheck() {
     // 每月實際打一次確認；只有永久性失敗（404、非金鑰 403、limit: 0）才換，
     // 429/5xx 是暫時的，不換。
     const primaryCheck = names.indexOf(s.model) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.model, key);
-    const projectBlocked = /free tier is not available|FREE_TIER_VERIFICATION|reported as leaked|denied access|PERMISSION_DENIED|API_KEY|API key/i;
+    const projectBlocked = /free tier is not available|FREE_TIER_VERIFICATION|reported as leaked|denied access|API_KEY|API key/i;
+    const fallbackCheckEarly = names.indexOf(s.fallback) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.fallback, key);
+    // 另一個模型打得通 = 專案/金鑰沒問題，這個 403 是型號自己的，算退役。
     const primaryDead = !primaryCheck.ok && (primaryCheck.code === 404 ||
-      (primaryCheck.code === 403 && !projectBlocked.test(primaryCheck.body || '')) ||
+      (primaryCheck.code === 403 && (!projectBlocked.test(primaryCheck.body || '') || fallbackCheckEarly.ok)) ||
       (primaryCheck.code === 429 && /limit:\s*0\b/.test(primaryCheck.body || '')));
     if (names.indexOf(s.model) === -1 || primaryDead) {
       // 不能挑到備用模型那個：主要=備用時守望者會拿 20 次/天的主要模型
@@ -2945,6 +2998,7 @@ function monthlyModelCheck() {
       const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback && n !== s.model; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
+        if (Date.now() - monthlyStart > 240000) break; // 留時間給名單更新和通知
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
@@ -2962,12 +3016,12 @@ function monthlyModelCheck() {
       console.log('每月模型檢查：主要模型 ' + s.model + ' 還在，不換');
     }
 
-    const fallbackCheck = names.indexOf(s.fallback) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.fallback, key);
+    const fallbackCheck = fallbackCheckEarly;
     const fallbackDead = !fallbackCheck.ok && (fallbackCheck.code === 404 ||
-      (fallbackCheck.code === 403 && !projectBlocked.test(fallbackCheck.body || '')) ||
+      (fallbackCheck.code === 403 && (!projectBlocked.test(fallbackCheck.body || '') || primaryCheck.ok)) ||
       (fallbackCheck.code === 429 && /limit:\s*0\b/.test(fallbackCheck.body || '')));
-    if ((!primaryCheck.ok && primaryCheck.code === 403 && projectBlocked.test(primaryCheck.body || '')) ||
-        (!fallbackCheck.ok && fallbackCheck.code === 403 && projectBlocked.test(fallbackCheck.body || ''))) {
+    if ((!primaryCheck.ok && primaryCheck.code === 403 && projectBlocked.test(primaryCheck.body || '') && !fallbackCheck.ok) ||
+        (!fallbackCheck.ok && fallbackCheck.code === 403 && projectBlocked.test(fallbackCheck.body || '') && !primaryCheck.ok)) {
       monthlyPush(s.ownerId, '查核機器人每月檢查：Gemini 回 403，問題在專案/金鑰（免費層資格或金鑰被封），不是模型退役，請檢查 Google Cloud 專案。');
     }
     if (names.indexOf(s.fallback) === -1 || fallbackDead || s.fallback === propTrim('GEMINI_MODEL', s.model) || s.fallback.toLowerCase().indexOf('lite') === -1) {
@@ -2975,6 +3029,7 @@ function monthlyModelCheck() {
       const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary && n !== s.fallback; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
+        if (Date.now() - monthlyStart > 240000) break; // 留時間給名單更新和通知
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
@@ -3133,12 +3188,12 @@ function lineQuota() {
     if (cached) return JSON.parse(cached);
   } catch (e) {}
   try {
-    const q = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota', {
+    const q = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota', { timeoutSeconds: 15,
       method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
     });
     if (q.getResponseCode() !== 200) return null;
     const quota = JSON.parse(q.getContentText());
-    const c = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota/consumption', {
+    const c = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota/consumption', { timeoutSeconds: 15,
       method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
     });
     if (c.getResponseCode() !== 200) return null;
@@ -3185,7 +3240,7 @@ function pingHealthchecks(fail) {
     // 不要等 ping 過期。網址打錯回 404 也要記 log，不能默默當 ping 成功。
     let pingUrl = url.replace(/\/+$/, '').replace(/\/(fail|start)(\?.*)?$/, '');
     if (fail) pingUrl = pingUrl.indexOf('?') === -1 ? pingUrl + '/fail' : pingUrl.replace('?', '/fail?');
-    const res = UrlFetchApp.fetch(pingUrl, { muteHttpExceptions: true });
+    const res = UrlFetchApp.fetch(pingUrl, { muteHttpExceptions: true, timeoutSeconds: 15 });
     const code = res.getResponseCode();
     if (code < 200 || code >= 300) {
       console.log('Healthchecks ping 回 ' + code + '，網址可能打錯');
@@ -3223,6 +3278,8 @@ function watchdogCheck() {
     // 沒設金鑰 = 機器人不能查核，不要 ping Healthchecks 假裝健康：
     // 不 ping，外部監控才會寄信警告；同時推播擁有者（一天最多一則）。
     console.log('守望者：沒設 GEMINI_API_KEY，無法檢查');
+    safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
+    drainPendingNotices(s.ownerId);
     watchdogAlert(s.ownerId, '查核機器人沒有設定 GEMINI_API_KEY，無法查核，請檢查。', 'NOKEY');
     return;
   }
@@ -3233,6 +3290,7 @@ function watchdogCheck() {
     console.log('守望者：備用模型跟主要模型相同（' + s.model + '），跳過模型測試，請檢查 GEMINI_MODEL_FALLBACK');
     pingHealthchecks(true); // 設定壞了就讓外部監控變紅，不要假裝健康
     safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
+    drainPendingNotices(s.ownerId);
     watchdogAlert(s.ownerId, '查核機器人的備用模型設定有問題（' + s.fallback + '：跟主要相同或不是 Lite 版），守望者已跳過測試，請檢查設定。', 'MODELCFG');
     return;
   }
@@ -3243,21 +3301,7 @@ function watchdogCheck() {
   // 只在測模型成功時蓋的話，間隔跳過測試的幾次會讓時間看起來停住。
   // 用 safeSetProp：屬性滿了寫不進去也不能讓測試和警報整段死掉。
   safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
-  // 補推每月通知（ping 之後，推播慢不能擋報平安）；超過 7 天的舊通知丟掉。
-  try {
-    let pending = JSON.parse(prop('MONTHLY_NOTICE_PENDING', '[]'));
-    if (!Array.isArray(pending)) pending = pending ? [{ ts: Date.now(), text: String(pending) }] : [];
-    pending = pending.filter(function (n) { return n && n.text && Date.now() - (n.ts || 0) < 7 * 86400000; });
-    if (pending.length && s.ownerId) {
-      safeSetProp('MONTHLY_NOTICE_PENDING', '[]');
-      const failed = pending.filter(function (n) { return !pushLine(s.ownerId, n.text); });
-      if (failed.length) {
-        let cur = [];
-        try { cur = JSON.parse(prop('MONTHLY_NOTICE_PENDING', '[]')); } catch (e) {}
-        safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify((Array.isArray(cur) ? cur : []).concat(failed).slice(-5)));
-      }
-    }
-  } catch (e) {}
+  drainPendingNotices(s.ownerId);
   // 觸發器每 15 分鐘跑、每次都 ping（ping 不花額度）；測模型花 Lite
   // 額度，30 分鐘測一次就好。ping 密一點，Google 跳過一次觸發器
   // 也不會讓 Healthchecks 誤報停機。
@@ -3444,7 +3488,11 @@ function stripCitationMarkers(text) {
 function scrubBodyUrls(text, allowedUrls) {
   return stripModelSources(text)
     .replace(/\[([^\]]+)\]\(((?:https?:\/\/|www\.)[^)\s]+)\)/gi, function (mm, label, u) { return allowedUrls[u] ? mm : label; })
-    .replace(/https?:\/\/[^\s，。；、）】)]+/gi, function (u) { return allowedUrls[u] ? u : hostOf(u); })
+    .replace(/https?:\/\/[^\s，。；、）】)]+/gi, function (u) {
+      if (allowedUrls[u]) return u;
+      const trail = (u.match(/[.,;:!?]+$/) || [''])[0];
+      return hostOf(u.slice(0, u.length - trail.length)) + trail;
+    })
     .replace(/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s，。；、）】)]*/gi, function (u) { return allowedUrls[u] || allowedUrls['https://' + u] ? u : u.replace(/^www\./i, '').split('/')[0]; });
 }
 function attachSources(text, items, limit, showSources, indexMap) {
@@ -3573,7 +3621,7 @@ function askGemini(question, media, s, searchQuery) {
     // Exa 有跑成功（就算結果全被過濾）就不要改開 Google 搜尋工具：
     // grounding 可能把剛過濾掉的農場/官媒來源餵回給模型。
     // 只有 Exa 本身失敗（null）或完全沒結果時才用 grounding。
-    if (exaResults !== null && exaResults.length) searched = true;
+    if (exaResults !== null && (exaResults.length || exaResults.allInvalid)) searched = true;
     searchItems = exaResults || [];
     // 沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
     // 訊息裡的連結本身不受影響——那是要查核的對象，不是來源。
@@ -3638,6 +3686,7 @@ function askGemini(question, media, s, searchQuery) {
       if (titleDomains.length) it._displayDomain = titleDomains[0];
       kept.push(it);
       const oi = (it.origIndex !== undefined ? it.origIndex : i) + 1;
+      (it.dupIndex || []).forEach(function (d) { if (d !== it.origIndex) indexMap[d + 1] = i + 1; });
       if (!indexMap[oi]) indexMap[oi] = kept.length;
     });
     // 跟 Exa 一樣按可信度排序再切數量：權威來源不能因為 Google
@@ -3754,7 +3803,7 @@ function callGeminiModel(model, key, question, media, s, useTools, raw) {
   // 503 / 5xx / 連不上：Google 那邊暫時太忙，通常幾秒就好。
   // 等 2 秒再試一次同一個模型（只試一次）。
   // 429 不在這裡等——那是額度問題，等 2 秒沒用，換備用模型才是正解。
-  if ((res.code === 0 || res.code >= 500) && res.body !== 'deadline') {
+  if ((res.code === 0 || res.code >= 500) && res.body !== 'deadline' && (!GEMINI_DEADLINE || GEMINI_DEADLINE - Date.now() > 75000)) {
     console.log(res.code + '，等 2 秒再試一次');
     Utilities.sleep(2000);
     const res3 = tryOnce(model, key, question, media, useTools, s, raw);
@@ -3780,6 +3829,7 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
   // 不是第一次 Gemini 呼叫：不然慢連結後截止點落在執行被殺之後。
   if (!GEMINI_DEADLINE) GEMINI_DEADLINE = Math.min(Date.now() + 270000, (EXEC_START || Date.now()) + 330000);
   if (Date.now() > GEMINI_DEADLINE) return { ok: false, code: 0, body: 'deadline' };
+  if (raw && GEMINI_DEADLINE - Date.now() < 90000) return { ok: false, code: 0, body: 'deadline' }; // 輔助呼叫不能吃掉回答時間
   s = s || settings();
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent'; // 金鑰放標頭，見下面 headers
 
@@ -3809,7 +3859,8 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
       // 在飛的 fetch 也要受截止約束：不設 timeoutSeconds 預設 360 秒，
       // 慢呼叫會拖到執行被殺、連錯誤訊息都回不了。
       timeoutSeconds: Math.max(1, Math.min(Math.ceil((GEMINI_DEADLINE - Date.now()) / 1000),
-        raw ? 60 : Math.max(30, Math.ceil((GEMINI_DEADLINE - Date.now()) / 1000) - 60)))
+        raw ? Math.max(1, Math.min(60, Math.ceil((GEMINI_DEADLINE - Date.now()) / 1000) - 90))
+            : Math.max(30, Math.ceil((GEMINI_DEADLINE - Date.now()) / 1000) - 60)))
     });
   } catch (err) {
     console.log('Gemini 連線失敗: ' + err);
@@ -3863,9 +3914,9 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
   const sources = [];
   chunks.forEach(function (c, ci) {
     const w = c.web || {};
-    if (w.uri && sources.every(function (s2) { return s2.url !== w.uri; })) {
-      sources.push({ title: w.title || '', url: w.uri, origIndex: ci });
-    }
+    const dup = sources.find(function (s2) { return s2.url === w.uri; });
+    if (w.uri && !dup) sources.push({ title: w.title || '', url: w.uri, origIndex: ci, dupIndex: [ci] });
+    else if (dup) dup.dupIndex.push(ci);
   });
   // 回答被截斷或後半被擋要明講，不能把半句話當完整判決送出去。
   let suffix = '';
