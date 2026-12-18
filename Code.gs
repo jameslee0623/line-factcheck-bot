@@ -1115,7 +1115,7 @@ function fetchYouTubeTranscript(url) {
     const capJson = JSON.parse(cap.getContentText());
     const parts = [];
     (capJson.events || []).forEach(function (ev) {
-      const segs = (ev.segs || []).map(function (seg) { return decodeHtmlEntities(seg.utf8 || ''); }).join('');
+      const segs = (ev.segs || []).map(function (seg) { return (seg.utf8 || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"); }).join('');
       if (segs) parts.push(segs);
     });
     // 字幕跟文章內文一樣設上限：幾小時的影片字幕幾十萬字，整份送去濃縮
