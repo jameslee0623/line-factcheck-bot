@@ -90,7 +90,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.17';
+const SCRIPT_VERSION = '1.3.18';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -246,6 +246,46 @@ function setupExaCachedResult() {
     return null;
   } catch (e) { return null; }
 }
+function setupLineData(lineToken, ownUrl) {
+  // ?setup 公開可打：LINE 兩個接口結果快取 5 分鐘（綁 token 指紋），
+  // 一直重新整理不能燒 UrlFetch/LINE 額度。endpoint 的 token 不存，
+  // 只存比對結果。
+  const ck = 'setup_line_' + keyFingerprint(lineToken);
+  try {
+    const cached = CacheService.getScriptCache().get(ck);
+    if (cached) return JSON.parse(cached);
+  } catch (e) {}
+  const out = { code: 0, botName: '', whCode: 0, endpointPath: '', active: true, tokenMatch: false, hasEndpoint: false };
+  try {
+    const info = UrlFetchApp.fetch(LINE_API_BASE + 'info', {
+      method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
+    });
+    out.code = info.getResponseCode();
+    if (out.code === 200) {
+      try { out.botName = JSON.parse(info.getContentText()).displayName || ''; } catch (e) {}
+      const wh = UrlFetchApp.fetch(LINE_API_BASE + 'channel/webhook/endpoint', {
+        method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
+      });
+      out.whCode = wh.getResponseCode();
+      if (out.whCode === 200) {
+        const data = JSON.parse(wh.getContentText());
+        const endpoint = data.endpoint || '';
+        out.hasEndpoint = !!endpoint;
+        out.active = data.active !== false;
+        out.endpointPath = endpoint.split('?')[0];
+        const tokenMatch = endpoint.match(/[?&]token=([^&]*)/);
+        let endpointToken = '';
+        if (tokenMatch) { try { endpointToken = decodeURIComponent(tokenMatch[1].replace(/\+/g, ' ')); } catch (e) { endpointToken = tokenMatch[1]; } }
+        out.tokenMatch = !!propTrim('WEBHOOK_TOKEN', '') && endpointToken === propTrim('WEBHOOK_TOKEN', '');
+        out.ownMatch = !!ownUrl && (endpoint === ownUrl || endpoint.indexOf(ownUrl + '?') === 0);
+      }
+    }
+  } catch (err) {
+    out.error = String(err);
+  }
+  try { CacheService.getScriptCache().put(ck, JSON.stringify(out), 300); } catch (e) {}
+  return out;
+}
 function setupPage() {
   const rows = [];
   function row(name, level, detail) { rows.push({ name: name, level: level, detail: detail }); }
@@ -253,72 +293,44 @@ function setupPage() {
   var ownUrl = '';
   try { ownUrl = ScriptApp.getService().getUrl(); } catch (err) { ownUrl = ''; }
   row('部署', 'ok', '版本 ' + SCRIPT_VERSION + (ownUrl ? ' · ' + ownUrl : ''));
-  // 2. LINE 權杖：有沒有設、LINE 認不認。
+  // 2. LINE 權杖：有沒有設、LINE 認不認（結果快取 5 分鐘，見 setupLineData）。
   const lineToken = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   var lineOk = false;
+  var lineData = null;
   if (!lineToken) {
     row('LINE 權杖', 'bad', '未設定 LINE_CHANNEL_ACCESS_TOKEN');
   } else {
-    try {
-      const info = UrlFetchApp.fetch(LINE_API_BASE + 'info', {
-        method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
-      });
-      if (info.getResponseCode() === 200) {
-        lineOk = true;
-        var botName = '';
-        try { botName = JSON.parse(info.getContentText()).displayName || ''; } catch (e) { botName = ''; }
-        row('LINE 權杖', 'ok', '有效' + (botName ? '（' + botName + '）' : ''));
-      } else if (info.getResponseCode() === 401) {
-        row('LINE 權杖', 'bad', '無效，LINE 回 401，請換一個正確的權杖');
-      } else {
-        row('LINE 權杖', 'bad', 'LINE 回 ' + info.getResponseCode());
-      }
-    } catch (err) {
-      row('LINE 權杖', 'bad', '連不上 LINE：' + err);
+    lineData = setupLineData(lineToken, ownUrl);
+    if (lineData.error) {
+      row('LINE 權杖', 'bad', '連不上 LINE：' + lineData.error);
+    } else if (lineData.code === 200) {
+      lineOk = true;
+      row('LINE 權杖', 'ok', '有效' + (lineData.botName ? '（' + lineData.botName + '）' : ''));
+    } else if (lineData.code === 401) {
+      row('LINE 權杖', 'bad', '無效，LINE 回 401，請換一個正確的權杖');
+    } else {
+      row('LINE 權杖', 'bad', 'LINE 回 ' + lineData.code);
     }
   }
   // 3. Webhook：LINE 那邊設的網址是不是指到這個部署。
   if (!lineOk) {
     row('Webhook', 'warn', '無法檢查，先修好上面的 LINE 權杖');
+  } else if (lineData.whCode !== 200) {
+    row('Webhook', 'bad', 'LINE 回 ' + lineData.whCode);
+  } else if (!lineData.hasEndpoint) {
+    row('Webhook', 'bad', 'LINE 沒有設定 webhook 網址');
+  } else if (!lineData.active) {
+    row('Webhook', 'bad', 'webhook 已停用（active 為 false）');
+  } else if (ownUrl && !lineData.ownMatch) {
+    row('Webhook', 'bad', '指到別的網址：' + lineData.endpointPath);
+  } else if (!propTrim('WEBHOOK_TOKEN', '')) {
+    row('Webhook', 'bad', '沒設 WEBHOOK_TOKEN——機器人會拒絕所有訊息。請在指令碼屬性設定，並把 LINE 後台的 webhook 網址改成部署網址 + ?token= + 同一個值');
+  } else if (!lineData.tokenMatch) {
+    row('Webhook', 'bad', '網址裡的密鑰不對（或沒帶 ?token=），機器人會拒絕所有訊息。請把 LINE 後台的 webhook 網址改成部署網址 + ?token= + WEBHOOK_TOKEN 的值');
+  } else if (!ownUrl) {
+    row('Webhook', 'warn', '無法確認指到哪個部署（拿不到自己的網址），密鑰正確');
   } else {
-    try {
-      const wh = UrlFetchApp.fetch(LINE_API_BASE + 'channel/webhook/endpoint', {
-        method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
-      });
-      if (wh.getResponseCode() !== 200) {
-        row('Webhook', 'bad', 'LINE 回 ' + wh.getResponseCode());
-      } else {
-        const data = JSON.parse(wh.getContentText());
-        const endpoint = data.endpoint || '';
-        // 網址裡的 ?token= 要跟 WEBHOOK_TOKEN 對得上，不然 doPost 會拒絕
-        // 每一個事件、機器人完全沒反應，但這頁以前只看網址開頭、全綠。
-        // 只比對，不顯示密鑰的值。
-        const tokenMatch = endpoint.match(/[?&]token=([^&]*)/);
-        let endpointToken = '';
-        // doPost 讀的是 e.parameter.token，Apps Script 會把 + 解成空白；
-        // 這裡要用同樣的解法比對，不然密鑰含 + 時這頁說正確、機器人卻全拒。
-        if (tokenMatch) { try { endpointToken = decodeURIComponent(tokenMatch[1].replace(/\+/g, ' ')); } catch (e) { endpointToken = tokenMatch[1]; } }
-        const webhookToken = propTrim('WEBHOOK_TOKEN', '');
-        if (!endpoint) {
-          row('Webhook', 'bad', 'LINE 沒有設定 webhook 網址');
-        } else if (data.active === false) {
-          row('Webhook', 'bad', 'webhook 已停用（active 為 false）');
-        } else if (ownUrl && endpoint !== ownUrl && endpoint.indexOf(ownUrl + '?') !== 0) {
-          // /exec/extra 這種網址 doPost 不會跑，只看開頭會誤報正常。
-          row('Webhook', 'bad', '指到別的網址：' + endpoint.split('?')[0]);
-        } else if (webhookToken && endpointToken !== webhookToken) {
-          row('Webhook', 'bad', '網址裡的密鑰不對（或沒帶 ?token=），機器人會拒絕所有訊息。請把 LINE 後台的 webhook 網址改成部署網址 + ?token= + WEBHOOK_TOKEN 的值');
-        } else if (!webhookToken) {
-          row('Webhook', 'bad', '沒設 WEBHOOK_TOKEN——機器人會拒絕所有訊息。請在指令碼屬性設定，並把 LINE 後台的 webhook 網址改成部署網址 + ?token= + 同一個值');
-        } else if (!ownUrl) {
-          row('Webhook', 'warn', '無法確認指到哪個部署（拿不到自己的網址）' + (webhookToken ? '，密鑰正確' : ''));
-        } else {
-          row('Webhook', 'ok', '已設定，指到這個部署' + (webhookToken ? '，密鑰正確' : ''));
-        }
-      }
-    } catch (err) {
-      row('Webhook', 'bad', '連不上 LINE：' + err);
-    }
+    row('Webhook', 'ok', '已設定，指到這個部署，密鑰正確');
   }
   // 4. 排程：守望者和每月檢查的觸發器還在不在（授權過期或誤刪會讓它們停掉）。
   var wdOn = watchdogExists();

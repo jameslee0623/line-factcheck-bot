@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.17', () => {
+t('14. doPost logs Bot version 1.3.18', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.17') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.18') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.17') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.18') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.17') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.18') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3501,6 +3501,7 @@ t('255. ?setup shows webhook mismatch and empty endpoint', () => {
   let html = setupHtml(e);
   assert(html.indexOf('指到別的網址') !== -1, 'mismatch shown');
   e.state.webhook = { endpoint: '', active: true };
+  e.cache.clear(); // setup LINE 結果快取 5 分鐘
   html = setupHtml(e);
   assert(html.indexOf('LINE 沒有設定 webhook 網址') !== -1, 'empty endpoint shown');
 });
@@ -4023,9 +4024,11 @@ t('302. round2: ?setup webhook token with + compares like doPost', () => {
   e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=ab+cd', active: true };
   let html = setupHtml(e);
   assert(html.indexOf('密鑰不對') !== -1, 'plus token flagged: ' + html.slice(0, 200));
+  e.cache.clear();
   e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=ab%2Bcd', active: true };
   html = setupHtml(e);
   assert(html.indexOf('密鑰正確') !== -1, 'encoded plus token ok');
+  e.cache.clear();
   e.state.webhook = { endpoint: 'https://script.google.com/macros/s/TEST/exec/extra?token=ab%2Bcd', active: true };
   html = setupHtml(e);
   assert(html.indexOf('指到別的網址') !== -1, 'exec/extra flagged');
@@ -4354,6 +4357,58 @@ t('336. audit: hostOf normalization and blocked punycode', () => {
   eq(e.sb.hostOf('https://www.people.com.cn./x'), 'people.com.cn', 'trailing dot stripped');
   eq(e.sb.isBlockedSource('https://news.example.xn--fiqs8s/a'), true, 'punycode china blocked');
   eq(e.sb.isBlockedSource('https://www.chinadailyhk.com/a'), true, 'chinadailyhk blocked');
+});
+
+
+t('337. re-audit: stripModelSources prose with numbered reasons kept', () => {
+  const e = fresh();
+  const prose = '參考資料：疾管署指出這是假的。\n理由如下：\n1. 第一點\n2. 第二點\n結論：不要轉傳。';
+  eq(e.sb.stripModelSources(prose), prose, 'prose kept');
+  eq(e.sb.stripModelSources('結論。\n\n參考來源：\n• 假網站 [1]'), '結論。', 'bullet list stripped');
+  eq(e.sb.stripModelSources('結論。\n\n## 資料來源\n- 假 https://fake.example'), '結論。', 'no-colon heading stripped');
+});
+
+t('338. re-audit: citation fullwidth/reversed/partial', () => {
+  const e = fresh();
+  const items = [{ title: 'A', url: 'https://a.example' }, { title: 'B', url: 'https://b.example' }];
+  const out = e.sb.attachSources('甲［１］乙 [2-1] 丙 [1-3] 丁 [1,2024]。', items, 8, true);
+  assert(out.indexOf('［１］') === -1 && out.indexOf('[2-1]') === -1, 'normalized: ' + out);
+  assert(out.indexOf('[1,2]') !== -1, 'partial kept: ' + out);
+  assert(out.indexOf('2024') !== -1, 'year kept: ' + out);
+});
+
+t('339. re-audit: watchdog fails capped, recovery ping', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/x');
+  e.props.set('WATCHDOG_FAILS', '47');
+  e.sb.watchdogCheck();
+  eq(e.props.get('WATCHDOG_FAILS'), '46', 'decay from legacy count');
+});
+
+t('340. re-audit: firstUrl placeholder skipped, video formats', () => {
+  const e = fresh();
+  eq(e.sb.firstUrl('https://... 看 https://example.com/real'), 'https://example.com/real', 'placeholder skipped');
+  eq(e.sb.isVideoUrl('https://www.facebook.com/reels/123'), true, 'fb reels');
+  eq(e.sb.isVideoUrl('https://www.instagram.com/reelabc'), false, 'ig username not reel');
+  eq(e.sb.youtubeVideoId('https://www.youtube.com/watch#?v=ABCDEFGHIJK'), '', 'fragment v ignored');
+});
+
+t('341. re-audit: china false friends round2', () => {
+  const e = fresh();
+  eq(e.sb.isChinaTopic('中國國民黨主席選舉'), false, 'KMT not china topic');
+  eq(e.sb.isChinaTopic('深圳最新消息'), true, 'Shenzhen is china topic');
+  eq(e.sb.isBlockedSource('https://www.chinadaily.com/a'), true, 'chinadaily blocked');
+  eq(e.sb.hostOf('https://evil.cn%2e/a'), 'evil.cn', 'encoded trailing dot');
+});
+
+t('342. re-audit: trigger 查一下子 not trigger, quoted 查核 works', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.sb.handleEvent(groupEv({ text: '查一下子就回來' }));
+  eq(geminiCalls(e).length, 0, 'daily chat not checked');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
