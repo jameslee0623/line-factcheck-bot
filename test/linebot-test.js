@@ -143,7 +143,7 @@ function fresh() {
           if (state.videoFirst202) { state.videoFirst202 = false; return resp(202, ''); }
           if (!state.imageOk) return resp(404, 'not found');
           if (state.videoBytes) return resp(200, '', Buffer.alloc(state.videoBytes));
-          return resp(200, '', Buffer.from('fake-jpeg-bytes'));
+          return resp(200, '', Buffer.concat([Buffer.from([0xff,0xd8,0xff,0xe0]), Buffer.from('fake-jpeg-bytes')]));
         }
         if (url.indexOf('/group/') !== -1 && url.endsWith('/summary')) {
           return resp(200, { groupId: 'C1', groupName: state.groupName });
@@ -217,7 +217,7 @@ function fresh() {
     HtmlService: {
       createHtmlOutput: (s) => ({ isHtml: true, getContent: () => s }),
     },
-    Utilities: { base64Encode: (b) => Buffer.from(b).toString('base64'), sleep: (ms) => { sleeps.push(ms); },
+    Utilities: { getUuid: () => 'test-uuid-' + Math.random(), base64Encode: (b) => Buffer.from(b).toString('base64'), sleep: (ms) => { sleeps.push(ms); },
       newBlob: (str) => ({ getBytes: () => Buffer.from(str, 'utf8') }),
       formatDate: (d, tz, fmt) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d).replace(/-/g, '') },
     LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
@@ -1124,7 +1124,7 @@ t('78. Exa key set -> search first, Gemini without Google Search tool', () => {
   const tq = JSON.parse(exaCalls(e)[0].opts.payload);
   assert(tq.query.indexOf('吃大蒜可以治百病') !== -1, 'searches the question');
   eq(tq.type, 'auto', 'auto search type');
-  eq(tq.numResults, 10, '10 results');
+  eq(tq.numResults, 16, 'backfill results (2x sources)');
   eq(tq.userLocation, 'TW', 'Taiwan location');
   assert(tq.contents && tq.contents.highlights === true, 'highlights requested');
   eq(geminiCalls(e).length, 1, 'one Gemini call, no retry');
@@ -1365,12 +1365,12 @@ t('96. search results carry tier labels into the Gemini question', () => {
   assert(q.indexOf('【一般網站，僅供參考】') !== -1, 'tier 3 label');
 });
 
-t('97. Exa asks for 10 results', () => {
+t('97. Exa asks for backfill results', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', EXA_API_KEY: 'exa-test' });
   e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
   const tq = JSON.parse(exaCalls(e)[0].opts.payload);
-  eq(tq.numResults, 10, '10 results');
+  eq(tq.numResults, 16, 'backfill results (2x sources)');
 });
 
 t('98. isChinaTopic: China keywords, and only those', () => {
@@ -1380,7 +1380,8 @@ t('98. isChinaTopic: China keywords, and only those', () => {
   assert(f('大陸旅遊要注意什麼'), '大陸');
   assert(f('兩岸關係怎麼樣'), '兩岸');
   assert(f('香港反送中'), '香港');
-  assert(f('北京烤鴨好吃嗎'), '北京');
+  assert(f('北京新政策'), '北京');
+  assert(!f('北京烤鴨好吃嗎'), '烤鴨不是中國話題');
   assert(!f('吃大蒜可以治百病是真的嗎'), 'not China');
   assert(!f('普拿疼可以每天吃嗎'), 'not China');
   assert(!f(''), 'empty');
@@ -4294,7 +4295,8 @@ t('329. audit: china-topic false friends and simplified keywords', () => {
 t('330. audit: firstUrl brackets/glue and isVideoUrl formats', () => {
   const e = fresh();
   eq(e.sb.firstUrl('看這個「https://example.com/a」好嗎'), 'https://example.com/a', 'bracket cut');
-  eq(e.sb.firstUrl('https://example.com/中文路徑後面'), 'https://example.com/', 'cjk path glue cut');
+  eq(e.sb.firstUrl('https://example.com/中文文章'), 'https://example.com/中文文章', 'cjk slug kept');
+  eq(e.sb.firstUrl('https://example.com/a很好看這篇'), 'https://example.com/a', 'glued sentence cut');
   assert(e.sb.firstUrl('https://example.com/?q=中文').indexOf('中文') !== -1, 'query chinese kept');
   eq(e.sb.isVideoUrl('https://fb.watch/abc/'), true, 'fb.watch');
   eq(e.sb.isVideoUrl('https://www.tiktok.com/t/Zabc/'), true, 'tiktok /t/');

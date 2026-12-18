@@ -755,25 +755,68 @@ function setAllAllowedInner(groupId, on) {
 // 抓連結內文（去 HTML 標籤），回全文，不先切掉：搜尋用的摘要是拿整段內文做的，
 // 後面的重點才不會被切掉。給 Flash 看的內文由 linkEnrichment 切前 4000 字。
 // 抓不到就回空字串，改用原本的連結查核。
+// 線性拿掉 script/style/註解區塊：正則 <script[\s\S]*?</script> 在
+// 未閉合標籤很多的頁面上是平方時間，3MB 頁面可以跑到逾時。
+function stripBlocks(html) {
+  let out = '';
+  let i = 0;
+  const lower = html.toLowerCase();
+  while (i < html.length) {
+    let start = -1, endTag = '';
+    ['<script', '<style', '<!--'].forEach(function (tag) {
+      const at = lower.indexOf(tag, i);
+      if (at !== -1 && (start === -1 || at < start)) {
+        start = at;
+        endTag = tag === '<!--' ? '-->' : (tag === '<script' ? '</script>' : '</style>');
+      }
+    });
+    if (start === -1) { out += html.slice(i); break; }
+    out += html.slice(i, start) + ' ';
+    const end = lower.indexOf(endTag, start);
+    if (end === -1) break; // 未閉合：後面全是區塊內容，丟掉
+    i = end + endTag.length;
+  }
+  return out;
+}
 function fetchLinkText(url) {
   try {
     // 使用者給的任意網址：擋掉本機/內網/雲端 metadata 主機和帶帳密的網址，
     // 不然機器人變成別人的一鍵動作連結執行器和讀取代理。
-    const host = hostOf(url);
-    if (!host || host === 'localhost' || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
-        /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.slice(-6) === '.local' ||
-        host === 'metadata.google.internal') {
-      console.log('連結主機不允許抓取：' + host);
+    function blockedHost(u) {
+      const host = hostOf(u);
+      if (!host || host === 'localhost' || host.slice(-10) === '.localhost' ||
+          /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.slice(-6) === '.local' ||
+          host === 'metadata.google.internal' ||
+          host.charAt(0) === '[' || /%/.test(host) ||
+          /^\d+$/.test(host) || /^0[0-7]+\./.test(host) || /^127\.\d+$/.test(host)) return host || '(empty)';
+      if (/^https?:\/\/[^/?#]*@/i.test(u)) return 'credentials';
       return '';
     }
-    if (/^https?:\/\/[^/?#]*@/.test(url)) {
-      console.log('連結帶帳號密碼，不抓取');
-      return '';
+    // 轉址要逐跳檢查：公開網址 302 到內網/metadata 是 SSRF 繞過。
+    let current = url;
+    let res = null;
+    for (let hop = 0; hop <= 5; hop++) {
+      const bad = blockedHost(current);
+      if (bad) {
+        console.log('連結主機不允許抓取：' + bad);
+        return '';
+      }
+      res = UrlFetchApp.fetch(current, {
+        muteHttpExceptions: true, followRedirects: false,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LINEFactCheckBot/1.0)', 'Accept-Language': 'zh-TW,zh;q=0.9' }
+      });
+      const code = res.getResponseCode();
+      if (code < 300 || code >= 400) break;
+      const h = res.getHeaders() || {};
+      let loc = '';
+      Object.keys(h).forEach(function (k) { if (k.toLowerCase() === 'location') loc = String(h[k]); });
+      if (!loc) break;
+      if (/^https?:\/\//i.test(loc)) current = loc;
+      else if (loc.charAt(0) === '/') current = current.match(/^https?:\/\/[^/]+/i)[0] + loc;
+      else break;
+      if (hop === 5) return '';
     }
-    const res = UrlFetchApp.fetch(url, {
-      muteHttpExceptions: true, followRedirects: true,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LINEFactCheckBot/1.0)' }
-    });
     if (res.getResponseCode() !== 200) return '';
     // 只讀文字型內容：PDF、圖片、壓縮檔的位元組解出來是亂碼，
     // 拿去給模型當文章內文只會得到猜的答案。標頭缺了就照舊試著讀。
@@ -798,15 +841,17 @@ function fetchLinkText(url) {
       console.log('連結不是文字內容（' + ctype + '），不讀內文：' + url);
       return '';
     }
-    if (!ctype) {
-      // 沒標 Content-Type 的 PDF/圖片/壓縮檔解出來是亂碼：看檔頭魔術字節。
+    {
+      // 檔頭是二進位就不要解成文字（沒標型別、或標錯 text/html 都一樣）。
       try {
-        const head = res.getContent().slice(0, 8);
+        const head = res.getContent().slice(0, 12);
         const magic = head.map(function (b) { return String.fromCharCode(b & 0xff); }).join('');
         if (magic.indexOf('%PDF') === 0 || magic.indexOf('\x89PNG') === 0 ||
             magic.indexOf('\xff\xd8\xff') === 0 || magic.indexOf('PK\x03\x04') === 0 ||
-            magic.indexOf('GIF8') === 0) {
-          console.log('連結沒標型別但檔頭是二進位，不讀內文：' + url);
+            magic.indexOf('GIF8') === 0 || (magic.indexOf('RIFF') === 0 && magic.slice(8, 12) === 'WEBP') ||
+            magic.slice(4, 8) === 'ftyp' || magic.indexOf('\x1a\x45\xdf\xa3') === 0 ||
+            magic.indexOf('\x1f\x8b') === 0 || magic.indexOf('ID3') === 0 || magic.indexOf('BM') === 0 && head[2] === 0) {
+          console.log('連結檔頭是二進位，不讀內文：' + url);
           return '';
         }
       } catch (e) {}
@@ -826,16 +871,18 @@ function fetchLinkText(url) {
     }
     // 替代字元很多表示解錯編碼（標頭寫錯或沒寫）：試 Big5，留替代字元少的那份。
     const badCount = (html.match(/\uFFFD/g) || []).length;
-    if (badCount > 20) {
+    if (badCount > 5) {
       try {
         const big5 = res.getContentText('Big5');
-        if ((big5.match(/\uFFFD/g) || []).length < badCount) html = big5;
+        const big5Bad = (big5.match(/\uFFFD/g) || []).length;
+        const cjk = function (t) { return (t.match(/[\u4e00-\u9fff]/g) || []).length; };
+        // Big5 要替代字元更少、且中文字更多才換：隨機位元組也能解出假中文。
+        if (big5Bad < badCount && cjk(big5) > cjk(html)) html = big5;
       } catch (e) { /* 解不了就用原本的 */ }
     }
     // 先拿掉 script/style 再切長度：先切的話，script 很多的頁面
     // 500k 全是程式碼，文章正文被切在外面，只剩導覽列文字。
-    html = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<!--[\s\S]*?-->/g, ' ').slice(0, 500000);
+    html = stripBlocks(html).slice(0, 500000);
     let text = html.replace(/<[^>]+>/g, ' ');
     // HTML entity 一次解完（單次掃描）：分開 replace 會把 &amp;lt; 解兩次
     // 變成 <，數字 entity（&#39;、&#x27;、中文 &#20013;）以前也沒解。
@@ -912,7 +959,7 @@ function fetchYouTubeTranscript(url) {
     return { transcript: '', title: title, description: desc };
   }
   try {
-    const capUrl = track.baseUrl.replace(/([?&])fmt=[^&]*/, '$1fmt=json3') + (track.baseUrl.indexOf('fmt=') === -1 ? (track.baseUrl.indexOf('?') === -1 ? '?fmt=json3' : '&fmt=json3') : '');
+    const capUrl = /[?&]fmt=/.test(track.baseUrl) ? track.baseUrl.replace(/([?&])fmt=[^&]*/, '$1fmt=json3') : track.baseUrl + (track.baseUrl.indexOf('?') === -1 ? '?fmt=json3' : '&fmt=json3');
     const cap = UrlFetchApp.fetch(capUrl, { muteHttpExceptions: true });
     if (cap.getResponseCode() !== 200) {
       console.log('YouTube 字幕下載失敗，狀態碼：' + cap.getResponseCode());
@@ -922,7 +969,8 @@ function fetchYouTubeTranscript(url) {
     const capJson = JSON.parse(cap.getContentText());
     const parts = [];
     (capJson.events || []).forEach(function (ev) {
-      (ev.segs || []).forEach(function (seg) { if (seg.utf8) parts.push(seg.utf8); });
+      const segs = (ev.segs || []).map(function (seg) { return seg.utf8 || ''; }).join('');
+      if (segs) parts.push(segs);
     });
     // 字幕跟文章內文一樣設上限：幾小時的影片字幕幾十萬字，整份送去濃縮
     // 會爆備用模型 context，失敗後只剩開頭 500 字、尾巴全丟。
@@ -949,7 +997,7 @@ function pickCaptionTrack(tracks) {
     const lang = (t.languageCode || '').toLowerCase();
     let sc = 0;
     if (/^(zh|cmn)/.test(lang)) sc += 100;
-    else if (/^yue/.test(lang)) sc += 70; // 粵語字幕對台灣長輩不如國語繁體
+    else if (/^yue/.test(lang)) sc += 60; // 粵語人工字幕也不能贏國語自動字幕
     else if (lang.indexOf('en') === 0) sc += 50;
     if (/hant|-tw|-hk|-mo/.test(lang)) sc += 20;
     if (t.kind !== 'asr') sc += 30; // 人工字幕準確度優先於繁簡
@@ -983,11 +1031,16 @@ function linkEnrichment(url, s, messageText) {
       // 讀不到和沒有字幕是兩回事。訊息只有連結時，呼叫端直接回「讀不到」；
       // 有使用者文字時，把失敗寫進 extra，讓模型只查核文字，不要猜影片內容。
       // 這裡的 bare 用「去掉連結後完全沒字」來算：中文問句很短（「這個說法是真的嗎」才 8 個字），不能用 10 字門檻。
-      const bare = (messageText || '').replace(url, '').replace(/[\s。！？；：、，.!?;:]/g, '').length === 0;
+      const bare = (messageText || '').replace(url, '').replace(/[\s。！？；：、，.!?;:「」『』【】()（）…👍]/g, '').length === 0;
       if (bare) return { extra: '', searchText: '', failed: true };
       return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片有沒有字幕或說了什麼。）', searchText: '' };
     }
     if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + safeSlice(yt.transcript, 4000), searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
+    if (!yt.title && !yt.description && !yt.transcript) {
+      const bare2 = (messageText || '').replace(url, '').replace(/[\s。！？；：、，.!?;:「」『』【】()（）…]/g, '').length === 0;
+      if (bare2) return { extra: '', searchText: '', failed: true };
+      return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片內容。）', searchText: '' };
+    }
     if (yt.transcriptUnknown) {
       // 字幕讀不到（InnerTube 或字幕下載失敗）：只能看標題，不要說「沒有字幕」。
       let extra = '\n\nYouTube 影片標題：' + yt.title + (yt.unavailable ? '（影片無法播放或已下架，只能看標題）' : '（字幕讀取失敗，只能看標題）');
@@ -1011,11 +1064,15 @@ function linkEnrichment(url, s, messageText) {
   // 短文 + 登入字眼就當讀取失敗，走下面的警告路。
   // 登入牆要像登入牆：短 + 登入字眼 + 註冊/忘記密碼。只提 facebook
   // 不算——講登入詐騙的短新聞會同時有登入和 facebook，不能誤殺。
+  const pageHost = hostOf(url);
+  const socialHost = hostMatches(pageHost, 'facebook.com') || hostMatches(pageHost, 'instagram.com');
   if (page && page.length < 800 && /(log ?in|sign ?in|登入)/i.test(page) &&
-      /(create (an )?account|sign ?up|註冊|忘記密碼|forgot (your )?password)/i.test(page)) page = '';
+      /(create (an )?account|sign ?up|註冊|忘記密碼|forgot (your )?password)/i.test(page) &&
+      (socialHost || /(password|密碼|email|電子郵件|帳號)/i.test(page))) page = '';
   // 機器人驗證/同意牆（Cloudflare、cookie 同意、付費牆）回 200 也不是文章。
+  // 只看開頭：文章中段提到這些詞是內容，不是牆。
   if (page && page.length < 2000 &&
-      /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人)/i.test(page)) page = '';
+      /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
@@ -1048,9 +1105,10 @@ function hostOf(url) {
   // 結尾的點（evil.cn.）是同一個網域，要拿掉才比對得到 .cn 和名單。
   const at = host.lastIndexOf('@');
   if (at !== -1) host = host.slice(at + 1);
-  host = host.split(':')[0].replace(/\.+$/, '');
+  host = host.split(':')[0];
   // 全形句點和 %2e 也是點（瀏覽器會正規化）：xinhuanet。com、evil%2ecn。
-  host = host.replace(/。/g, '.').replace(/%2e/g, '.');
+  // 先轉換再去尾點，不然 evil.cn%2e 變 evil.cn. 繞過 .cn 檢查。
+  host = host.replace(/[。．｡]/g, '.').replace(/%2e/g, '.').replace(/\.+$/, '');
   if (host.slice(0, 4) === 'www.') host = host.slice(4);
   return host;
 }
@@ -1072,25 +1130,31 @@ function tierLabel(tier) {
   if (tier === 2) return '【主流媒體】';
   return '【一般網站，僅供參考】';
 }
+function sourceTierLabel(url) {
+  // 中國話題時放行的官媒/.cn 要標明身分，不能混在一般網站裡。
+  if (isBlockedSource(url)) return '【中國官媒／.cn 來源】';
+  return tierLabel(sourceTier(url));
+}
 
 // ---------- .cn / 官媒來源 ----------
 // 訊息沒提到中國時，不用 .cn 來源：它們受中國政府管制，不是獨立查核的好來源。
 // 但 .cn 規則抓不到 .com 的官媒，所以新華社、央視、中新社、環球網要另外列。
 // 訊息提到中國時才用 .cn 來源——那時它們才是第一手資料。
-const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com', 'chinadailyhk.com', 'chinadailyasia.com']; // 後兩個是香港官媒文匯報/大公報，不是 .cn，.cn 規則抓不到
+const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com', 'chinadaily.com', 'chinadailyhk.com', 'chinadailyasia.com', 'cri.cn', 'people.com.cn']; // 後兩個是香港官媒文匯報/大公報，不是 .cn，.cn 規則抓不到
 function isChinaTopic(text) {
   // 先拿掉台灣本地同名詞：香港腳、中國信託、中國醫藥大學、上海商銀、
   // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
   const t = String(text || '')
-    .replace(/香港腳|中國信託|中國醫藥大學|中國文化大學|中國科技大學|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣/g, '');
-  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|習近平|习近平|人民幣|人民币|台海|解放軍|解放军/.test(t);
+    .replace(/香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣/g, '');
+  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|中美|港版國安法|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军/.test(t);
 }
 function isBlockedSource(url) {
   const host = hostOf(url);
   if (!host) return false;
   // .cn 和它的 punycode 形式（.中国 xn--fiqs8s、.中國 xn--fiqz9s）都算。
   if (host.slice(-3) === '.cn' || host === 'cn' ||
-      host.slice(-11) === '.xn--fiqs8s' || host.slice(-11) === '.xn--fiqz9s') return true;
+      host.slice(-11) === '.xn--fiqs8s' || host.slice(-11) === '.xn--fiqz9s' ||
+      host.slice(-7) === '.中国' || host.slice(-7) === '.中國') return true;
   return BLOCKED_DOMAINS.some(function (d) { return hostMatches(host, d); });
 }
 
@@ -1185,7 +1249,11 @@ function updateCredibilityListsInner() {
     if (d === 'pixnet.net' || d === 'blog.fc2.com' || d === 'fc2.com' || d === 'wordpress.com' ||
         d === 'blogspot.com' || d === 'github.io' || d === 'gitlab.io' || d === 'tumblr.com' ||
         d === 'sites.google.com' || d === 'medium.com' || d === 'substack.com' ||
-        d === 'youtube.com' || d === 'facebook.com' || d === 'instagram.com') return false;
+        d === 'youtube.com' || d === 'facebook.com' || d === 'instagram.com' ||
+        d === 'pages.dev' || d === 'netlify.app' || d === 'vercel.app' || d === 'web.app' ||
+        d === 'firebaseapp.com' || d === 'notion.site' || d === 'wixsite.com' ||
+        d === 'youtu.be' || d === 'x.com' || d === 'twitter.com' || d === 'google.com' ||
+        /^blogspot\.[a-z.]+$/.test(d) || /^(cn|br|kr|hu|jp|se|no|dk|fi|at|be|ch|it|nl|pl|ru|es|tr|uk|us|eu|de|co|me|idv|game|club|ebiz|com|org|net|gov|edu|mil|info|asn|nhs|ac|sch)\.(com|tw|uk|au)$/.test(d)) return false;
     // 官方/學術和可信度名單裡的網域不能進黑名單：上游一筆錯誤就會
     // 把整個政府或主流媒體擋掉，而且往上比對會連子網域一起擋。
     if (/\.(gov|edu)(\.[a-z]{2})?$/.test(d) || d.slice(-7) === '.gov.tw' || d.slice(-7) === '.edu.tw') return false;
@@ -1197,6 +1265,7 @@ function updateCredibilityListsInner() {
     // co.com/uk.com/idv.tw/game.tw/nhs.uk 這類公共後綴：存了會擋掉底下全部。
     if (/^(co|uk|us|eu|de|jp)\.com$/.test(d) || /^(idv|game|club|ebiz|com|org|net|gov|edu|mil|info)\.tw$/.test(d) ||
         /^(nhs|me|org|co|ac|gov|sch)\.uk$/.test(d)) return false;
+    if (found[d]) return false; // 重複不計數：來源計數只算唯一網域，縮水保護才不會被重複灌水凍結
     found[d] = true;
     return true;
   }
@@ -1337,7 +1406,7 @@ function getDenylist() {
   const map = {};
   // 格子數上限：450000/8000 約 57 格。DENY_COUNT 被改壞成大數字時
   // 不能讓每則訊息都跑幾萬次 getProperty 逾時。
-  let count = parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0;
+  let count = (meta.count > 0 ? meta.count : parseInt(props.getProperty('DENY_COUNT') || '0', 10)) || 0;
   if (count < 0) count = 0;
   if (count > 80) { console.log('DENY_COUNT 異常（' + count + '），只讀前 80 格'); count = 80; }
   const joined = [];
@@ -1348,7 +1417,7 @@ function getDenylist() {
     console.log('警告：不可靠來源名單完整性檢查失敗（長度 ' + text.length + '/' + meta.chars +
       '），名單可能寫到一半被打斷。請在編輯器重跑 updateCredibilityLists。');
   }
-  decodeDenylist(text).forEach(function (d) { map[d] = true; });
+  decodeDenylist(text).forEach(function (d) { if (/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)) map[d] = true; });
   _denyCache = map;
   _denyCacheUpdated = updated;
   return map;
@@ -1388,7 +1457,7 @@ function exaSearch(query, s) {
       method: 'post',
       contentType: 'application/json',
       headers: { 'x-api-key': key },
-      payload: JSON.stringify({ query: safeSlice(query, max), type: 'auto', numResults: SEARCH_MAX_RESULTS, userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
+      payload: JSON.stringify({ query: safeSlice(query, max), type: 'auto', numResults: Math.min(20, Math.max(SEARCH_MAX_RESULTS, ((s && s.maxSources) || 8) * 2)), userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
       muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) {
@@ -1398,25 +1467,37 @@ function exaSearch(query, s) {
     const data = JSON.parse(res.getContentText());
     // 一筆格式壞掉不能丟掉全部結果：逐筆檢查，壞的跳過，好的留著。
     // 只有網址、沒有標題也沒有內文的結果不算證據，一起丟掉。
-    const rawResults = Array.isArray(data.results) ? data.results : [];
+    if (!Array.isArray(data.results)) {
+      console.log('Exa 回應格式異常（沒有 results），當搜尋失敗');
+      return null;
+    }
+    const rawResults = data.results;
     const results = [];
     const seenUrls = {};
     rawResults.forEach(function (r) {
       if (!r || typeof r !== 'object' || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) return;
-      // 同一篇文章的 www/追蹤參數/AMP 版本只算一則：不然佔多個來源名額，
-      // 模型還以為是多個獨立來源互相佐證。
-      const dedupeKey = hostOf(r.url) + urlPath(r.url).replace(/\/$/, '');
-      if (seenUrls[dedupeKey]) return;
-      // 優先用 highlights（問句相關的段落），沒有才用整頁文字開頭。
-      const highlights = Array.isArray(r.highlights) ? r.highlights.join(' ')
-        : (typeof r.highlights === 'string' ? r.highlights : '');
-      // 標題/內容壓成一行並限長：換行可以偽造編號來源行騙模型和清單。
+      // 網址含空白/換行可以偽造編號來源行：直接丟掉這筆。太長也丟。
+      if (/\s/.test(r.url) || r.url.length > 1000) return;
+      // 同一篇文章的 www/追蹤參數/AMP 版本只算一則；但 ?id= 不同是不同文章，
+      // 查詢參數要算進去（拿掉追蹤參數）。
+      let query = '';
+      const qm = r.url.match(/\?([^#]*)/);
+      if (qm) query = qm[1].split('&').filter(function (kv) { return !/^(utm_|fbclid|gclid|ref=|output=1|amp)/.test(kv); }).sort().join('&');
+      const dedupeKey = hostOf(r.url) + urlPath(r.url).replace(/\/(amp|amp\/?)$/, '').replace(/\/$/, '') + '?' + query;
+      const highlights = (Array.isArray(r.highlights) ? r.highlights.join(' ')
+        : (typeof r.highlights === 'string' ? r.highlights : '')).trim();
       const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/\s+/g, ' ').trim(), 500);
       const title = safeSlice((typeof r.title === 'string' ? r.title : '').replace(/\s+/g, ' ').trim(), 200);
       if (!title && !content) return;
-      seenUrls[dedupeKey] = true; // 有內容的才佔名額，空的那筆不能擋掉後面有內容的同網址
       const item = { title: title, url: String(r.url), content: content };
-      if (typeof r.publishedDate === 'string' && r.publishedDate) item.date = r.publishedDate.slice(0, 10);
+      if (typeof r.publishedDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(r.publishedDate)) item.date = r.publishedDate.slice(0, 10);
+      if (seenUrls[dedupeKey] !== undefined) {
+        // 同一篇文章後面那筆內容更豐富就換掉，不要被只有標題的第一筆擋住。
+        const prev = results[seenUrls[dedupeKey]];
+        if (content.length > prev.content.length) results[seenUrls[dedupeKey]] = item;
+        return;
+      }
+      seenUrls[dedupeKey] = results.length;
       results.push(item);
     });
     console.log('Exa 搜尋：找到 ' + results.length + ' 則結果');
@@ -1432,9 +1513,15 @@ function exaSearch(query, s) {
 // 括號例外：維基百科網址常以「)」結尾，那是網址的一部分；只有「)」比「(」多時，
 // 結尾的「)」才是句子的括號。重複跑到穩定為止，因為「。)」要先去括號、再去句號。
 function firstUrl(text) {
-  const m = (text || '').match(/https?:\/\/[^\s]+/i);
-  if (!m) return '';
-  let url = m[0];
+  const all = (text || '').match(/https?:\/\/[^\s]+/gi) || [];
+  for (let ai = 0; ai < all.length; ai++) {
+    const found = cleanUrl(all[ai]);
+    if (found) return found;
+  }
+  return '';
+}
+function cleanUrl(rawUrl) {
+  let url = rawUrl;
   // 中文括號和引號不會出現在真正的網址裡：連結後面直接接著「」很扯」這種字時，
   // 在第一個括號/引號處切斷，不然整串中文會被當成網址的一部分。
   const cut = url.search(/[「」『』【】《》〈〉〔〕（]/);
@@ -1446,9 +1533,15 @@ function firstUrl(text) {
     const pathEnd = url.search(/[?#]/);
     const pathPart = pathEnd === -1 ? url : url.slice(0, pathEnd);
     const cjk = pathPart.search(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/);
-    // 中文後面還有 / 的是真的中文路徑（/中文版/文章），不要切成首頁；
-    // 黏在尾巴的中文（/a很好看）才切。
-    if (cjk !== -1 && pathPart.slice(cjk).indexOf('/') === -1) url = url.slice(0, cjk);
+    // 中文路徑段（/中文文章、/中文版/文章）是真的網址，不要切成首頁；
+    // 黏在英文路徑尾巴的中文句子（/a很好看這篇）才切：中文前面是
+    // 英數字、且整段中文像句子（超過 4 字或帶句尾詞）才算黏的。
+    if (cjk !== -1 && pathPart.slice(cjk).indexOf('/') === -1) {
+      const before = pathPart.charAt(cjk - 1);
+      const tail = pathPart.slice(cjk);
+      if (/[a-z0-9]/i.test(before) && before !== '/') url = url.slice(0, cjk);
+      else if (tail.length > 20) url = url.slice(0, cjk);
+    }
   }
   if (!hostOf(url)) return ''; // https://... 這種佔位字不是連結
   let prev = '';
@@ -1478,17 +1571,20 @@ function isVideoUrl(url) {
   if (hostMatches(host, 'vm.tiktok.com') || hostMatches(host, 'vt.tiktok.com')) return path.length > 1;
   // TikTok/Vimeo 看路徑：個人頁、關於頁不是影片，不能整個主機都擋。
   if (hostMatches(host, 'tiktok.com')) return path.indexOf('/video/') !== -1 || /^\/@[^/]+\/video\//.test(path) || path.indexOf('/t/') === 0;
-  if (hostMatches(host, 'vimeo.com')) return /^\/\d+/.test(path);
-  if (hostMatches(host, 'youtube.com')) return /^\/(watch|shorts|embed|live|v|clip)(\/|$|\?)/.test(path);
-  if (hostMatches(host, 'facebook.com')) return /^\/(watch|reel|videos|share\/v|share\/r)(\/|$)/.test(path);
-  if (hostMatches(host, 'instagram.com')) return path.indexOf('/reel') === 0;
+  if (hostMatches(host, 'vimeo.com') || hostMatches(host, 'player.vimeo.com')) return /^\/(video\/)?\d+/.test(path);
+  if (hostMatches(host, 'youtube.com') || hostMatches(host, 'youtube-nocookie.com')) return /^\/(watch|shorts|embed|live|v|clip)(\/|$|\?)/.test(path);
+  if (hostMatches(host, 'facebook.com') || hostMatches(host, 'fb.com')) return /^\/(watch|reels?|videos|share\/v|share\/r)(\/|$)/.test(path) || /^\/[^/]+\/videos\//.test(path);
+  if (hostMatches(host, 'instagram.com')) return /^\/(reel|reels|p|tv)(\/|$)/.test(path);
+  if (hostMatches(host, 'bilibili.com')) return /^\/video\//.test(path);
+  if (hostMatches(host, 'dailymotion.com')) return /^\/video\//.test(path);
+  if (hostMatches(host, 'x.com') || hostMatches(host, 'twitter.com')) return /\/status\/\d+/.test(path);
   return false;
 }
 
 function isYouTubeUrl(url) {
   const host = hostOf(url);
   if (hostMatches(host, 'youtu.be')) return urlPath(url).length > 1;
-  if (!hostMatches(host, 'youtube.com')) return false;
+  if (!hostMatches(host, 'youtube.com') && !hostMatches(host, 'youtube-nocookie.com')) return false;
   // /v 後面要有斜線：youtube.com/verify、/videos 是一般頁面，不是影片。
   return /^\/(watch|shorts|embed|live|v)(\/|$|\?)/.test(urlPath(url));
 }
@@ -1502,9 +1598,18 @@ function youtubeVideoId(url) {
     const m = urlPath(u).match(/^\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
     return m ? m[1] : '';
   }
-  if (!hostMatches(host, 'youtube.com')) return '';
-  // 第 12 個字還是 ID 字元就不是合法 ID（12 字以上截成 11 字會查到別支影片）。
-  const m = u.match(/[?&]v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/) || urlPath(u).match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
+  if (!hostMatches(host, 'youtube.com') && !hostMatches(host, 'youtube-nocookie.com')) return '';
+  // 只認查詢字串裡真正的 v= 參數：片段（#?v=）和別的參數值裡的 v= 不算，
+  // 不然會查到跟連結顯示不同的影片。
+  const noFrag = u.split('#')[0];
+  const qm = noFrag.match(/\?([^#]*)/);
+  let vId = '';
+  if (qm) qm[1].split('&').forEach(function (kv) {
+    const eq = kv.indexOf('=');
+    if (eq !== -1 && kv.slice(0, eq) === 'v') vId = kv.slice(eq + 1);
+  });
+  if (/^[A-Za-z0-9_-]{11}$/.test(vId)) return vId;
+  const m = urlPath(u).match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
   return m ? m[1] : '';
 }
 
@@ -1761,11 +1866,11 @@ function handleEventInner(ev) {
       if (target.type === 'image') {
         const img = downloadLineImage(target.id);
         if (!img.ok) {
-          replyOrPush(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s, isGroup ? groupId : src.userId);
+          replyOrPush(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : (img.reason === 'unsupported' ? '這種圖片格式無法查核，請傳 JPG 或 PNG。' : '圖片下載失敗，請再傳一次。'), s, isGroup ? groupId : src.userId);
           return;
         }
         const imgQ = userWords ? '請查核這張圖片裡的內容。使用者問：' + userWords : '請查核這張圖片裡的內容。';
-        const imgAnswer = askGemini(imgQ, { mimeType: img.mimeType || 'image/jpeg', data: img.data }, s);
+        const imgAnswer = askGemini(imgQ, { mimeType: img.mimeType || 'image/jpeg', data: img.data }, s, userWords);
         if (imgAnswer) replyOrPush(token, imgAnswer, s, isGroup ? groupId : src.userId);
         return;
       }
@@ -1778,12 +1883,16 @@ function handleEventInner(ev) {
         : '以下是被回覆的訊息，請查核：\n' + target.text;
       if (userWords) q = q + '\n\n使用者問：' + userWords;
       const qLe = linkEnrichment(firstUrl(target.text), s, target.text);
-      if (qLe.failed) {
-        // 抓取可能花了幾十秒才失敗，replyToken 可能已過期，要有推送退路。
+      if (qLe.failed && !userWords) {
         replyOrPush(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s, isGroup ? groupId : src.userId);
         return;
       }
+      if (qLe.failed) q = q + '\n\n（YouTube 影片讀不到，只能根據使用者的問題搜尋判斷，不要猜影片內容。）';
       if (qLe.extra) q = q + qLe.extra;
+      const qFirst = firstUrl(target.text);
+      if (qFirst && firstUrl(target.text.replace(qFirst, ' '))) {
+        q = q + '\n\n（訊息裡有第二個連結，機器人只讀了第一個，請不要猜第二個連結的內容。）';
+      }
       // 搜尋也要帶使用者的問題：只搜被回覆的謠言，問的重點可能搜不到。
       const qSearch = (userWords ? userWords + ' ' : '') + (qLe.searchText || target.text);
       const answer = askGemini(q, '', s, qSearch);
@@ -1819,7 +1928,10 @@ function handleEventInner(ev) {
       return;
     }
     if (le.extra) q = q + le.extra;
-    if (le.searchText) searchText = le.searchText;
+    if (le.searchText) {
+      const userPart = question.replace(linkUrl || '', ' ').trim();
+      searchText = (userPart ? userPart + ' ' : '') + le.searchText;
+    }
     // 只讀第一個連結：有第二個連結要明講，不然模型會猜第二篇的內容。
     if (linkUrl) {
       const rest = question.replace(linkUrl, ' ');
@@ -1847,7 +1959,7 @@ function handleEventInner(ev) {
     showChecking(isGroup ? groupId : src.userId, isGroup, s);
     const img = downloadLineImage(msg.id);
     if (!img.ok) {
-      replyOrPush(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s, isGroup ? groupId : src.userId);
+      replyOrPush(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : (img.reason === 'unsupported' ? '這種圖片格式無法查核，請傳 JPG 或 PNG。' : '圖片下載失敗，請再傳一次。'), s, isGroup ? groupId : src.userId);
       return;
     }
     const answer = askGemini('請查核這張圖片裡的內容。', { mimeType: img.mimeType || 'image/jpeg', data: img.data }, s);
@@ -2620,7 +2732,7 @@ function pushLine(userId, text) {
     const res = UrlFetchApp.fetch(LINE_PUSH_URL, {
       method: 'post',
       contentType: 'application/json',
-      headers: { Authorization: 'Bearer ' + token },
+      headers: { Authorization: 'Bearer ' + token, 'X-Line-Retry-Key': Utilities.getUuid() },
       payload: JSON.stringify({ to: userId, messages: [{ type: 'text', text: truncateForLine(text) }] }),
       muteHttpExceptions: true
     });
@@ -2862,11 +2974,15 @@ function stripModelSources(text) {
   // 都要拿掉，機器人附真的清單。但只有後面真的是清單形狀（- 開頭、
   // 編號、帶網址）才切：正文裡「參考資料：疾管署指出…」是內容，不能切掉後半。
   const t = text || '';
-  const re = /(^|\n)[#>*\s]*(資料來源|參考資料)(如下)?\s*\*{0,2}\s*[：:]/g;
+  const re = /(^|\n)[#>*\s]*(資料來源|參考資料|參考來源)(如下)?\s*\*{0,2}\s*([：:]|(?=\n))/g;
   let m;
   while ((m = re.exec(t)) !== null) {
     const tail = t.slice(m.index + m[0].length);
-    if (!/(^|\n)\s*(-|\d+[.、]|https?:\/\/)/.test(tail)) continue;
+    // 清單形狀只看標題後前 3 行（或同一行）：正文「參考資料：疾管署指出…」
+    // 後面接編號理由不是來源清單，不能整段切掉。
+    const near = tail.split('\n').slice(0, 3).join('\n');
+    if (!/(^|\n)\s*(-|•|\d+[.、]|\[\d+\]|https?:\/\/)/.test(near) &&
+        !/^\s*\[\d+\]/.test(tail)) continue;
     let body = t.slice(0, m.index).trim();
     // 清單後面接的系統註記（截斷/被擋/無法搜尋）要留著，不能跟清單一起切掉。
     const note = tail.match(/（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）/);
@@ -2890,15 +3006,18 @@ function formatSourceList(items) {
 // 清單關掉時，內文的 [1]、[2] 也一起拿掉，不然編號指不到清單會讓人困惑；
 // 只有 1 到 20 的編號才拿掉，年份 [2024] 和內容數字 [42] 不動。
 function citationNums(nums) {
-  // [1,2]、[1-3]、[1、2] 都展開成編號陣列；解不出來回 null。
+  // [1,2]、[1-3]、[1、2]、全形數字/逗號/連字號都展開；解不出來回 null。
+  const norm = String(nums).replace(/[０-９]/g, function (ch) { return String(ch.charCodeAt(0) - 0xFF10); })
+    .replace(/[，－–—]/g, function (ch) { return ch === '，' ? ',' : '-'; });
   const out = [];
-  const parts = String(nums).split(/[,、]/);
+  const parts = norm.split(/[,、]/);
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i].trim();
     if (!p) continue;
     const range = p.match(/^(\d+)\s*-\s*(\d+)$/);
     if (range) {
-      const a = parseInt(range[1], 10), b = parseInt(range[2], 10);
+      let a = parseInt(range[1], 10), b = parseInt(range[2], 10);
+      if (a > b) { const tmp = a; a = b; b = tmp; }
       if (b - a > 20) return null;
       for (let v = a; v <= b; v++) out.push(v);
     } else if (/^\d+$/.test(p)) out.push(parseInt(p, 10));
@@ -2909,11 +3028,15 @@ function citationNums(nums) {
 function stripCitationMarkers(text) {
   // 只拿掉像引用編號的（1–20，來源最多 10 則）：[42] 這種可能是
   // 回答內容本身的數字（公車路線、條文編號），不要吃掉。
-  return (text || '').replace(/[\[［【]([\d,、\s-]+)[\]］】]/g, function (m, nums) {
+  const out = (text || '').replace(/[\[［【]([\d０-９,，、\s\-－–—]+)[\]］】]/g, function (m, nums) {
     const list = citationNums(nums);
     if (!list) return m;
-    return list.every(function (v) { return v >= 1 && v <= 20; }) ? '' : m;
+    if (list.every(function (v) { return v > 20; })) return m;
+    const keep = list.filter(function (v) { return v > 20; });
+    return keep.length ? '[' + keep.join(',') + ']' : '';
   }).replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
+  if (/^（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）$/.test(out)) return '';
+  return out;
 }
 function attachSources(text, items, limit, showSources, indexMap) {
   if (!showSources) return stripCitationMarkers(stripModelSources(text));
@@ -2924,17 +3047,19 @@ function attachSources(text, items, limit, showSources, indexMap) {
   // 但 [2024]/[42] 是內容數字不是引用：只處理 1–20 的編號。
   // indexMap：grounding 來源過濾後編號會移位，舊編號要對回新清單位置，
   // 對不到（被過濾掉的來源）的引用拿掉。
-  const body = stripModelSources(text).replace(/[\[［【]([\d,、\s-]+)[\]］】]/g, function (m, nums) {
+  const body = stripModelSources(text).replace(/[\[［【]([\d０-９,，、\s\-－–—]+)[\]］】]/g, function (m, nums) {
     const list = citationNums(nums);
     if (!list) return m;
     if (list.every(function (v) { return v > 20; })) return m; // [42]/[2024] 是內容；[0] 是壞引用
     if (!indexMap && list.every(function (v) { return v >= 1 && v <= items.length; })) return m;
     const mapped = [];
     for (let i = 0; i < list.length; i++) {
+      if (list[i] > 20) { if (mapped.indexOf(list[i]) === -1) mapped.push(list[i]); continue; }
       const v = indexMap ? indexMap[list[i]] : list[i];
-      if (!v || v < 1 || v > items.length) return '';
+      if (!v || v < 1 || v > items.length) continue;
       if (mapped.indexOf(v) === -1) mapped.push(v);
     }
+    if (!mapped.length) return '';
     if (mapped.join(',') === list.join(',')) return m;
     return '[' + mapped.join(',') + ']';
   }).trim();
@@ -2954,9 +3079,13 @@ function readMediaText(media, s) {
   const prompt = isVideo
     ? '請看這段影片，寫出影片裡說了什麼話、畫面上的文字，以及發生了什麼事。只要寫內容，不要加任何判斷或查核。'
     : '請把這張圖片裡的所有文字完整寫出來。如果圖片裡沒有文字，就簡單描述圖片在說什麼。只要寫文字和描述，不要加任何判斷或查核。';
-  const res = callGeminiModel(model, key, prompt, media, s, false, true);
+  let res = callGeminiModel(model, key, prompt, media, s, false, true);
+  if (!res.ok && s.model && s.model !== model) {
+    // 備用讀不到（額度/暫時錯誤）就用主要模型讀一次：不讀就完全沒搜尋。
+    res = callGeminiModel(s.model, key, prompt, media, s, false, true);
+  }
   if (!res.ok) return '';
-  return safeSlice((res.text || '').replace(/\s+/g, ' ').trim(), 1000);
+  return safeSlice((res.text || '').replace(/\s+/g, ' ').trim(), 2000);
 }
 
 // 搜尋問題超過上限時，先請備用模型（Lite）濃縮成上限以內的摘要再搜。
@@ -2994,6 +3123,10 @@ function askGemini(question, media, s, searchQuery) {
   let rawText = '';
   if (media && s.exa) {
     queryText = readMediaText(media, s);
+    // 使用者問的重點也要進搜尋，不能只搜媒體讀出的文字。
+    if (searchQuery) queryText = (searchQuery + ' ' + queryText).trim();
+  } else if (media && searchQuery && s.exa) {
+    queryText = searchQuery;
   } else if (!media && searchQuery) {
     rawText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
     if (s.exa) queryText = rawText;
@@ -3041,9 +3174,12 @@ function askGemini(question, media, s, searchQuery) {
     // 用同一組來源，內文的 [N] 才不會指到清單裡沒有的來源。
     const maxSrc = s.maxSources || SEARCH_MAX_RESULTS;
     if (searchItems.length > maxSrc) searchItems = searchItems.slice(0, maxSrc);
+    if (!searchItems.length && searched) {
+      q = question + '\n\n（即時搜尋的結果全部被過濾掉了，沒有可用來源。請明說證據不足，不要假裝查過。）';
+    }
     if (searchItems.length) {
       const lines = searchItems.map(function (r, i) {
-        return (i + 1) + '. ' + tierLabel(sourceTier(r.url)) + (r.date ? '（' + r.date + '）' : '') + ' ' + r.title + '\n' + r.url + '\n' + r.content;
+        return (i + 1) + '. ' + sourceTierLabel(r.url) + (r.date ? '（' + r.date + '）' : '') + ' ' + r.title + '\n' + r.url + '\n' + r.content;
       });
       q = question + '\n\n即時搜尋結果（請根據這些來源判斷，內文用 [1]、[2] 這種編號標來源；不要自己寫「資料來源：」清單，機器人會附）：\n' + lines.join('\n\n');
     }
@@ -3066,12 +3202,13 @@ function askGemini(question, media, s, searchQuery) {
     const kept = [];
     const indexMap = {};
     (items || []).forEach(function (it, i) {
-      const titleUrl = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test((it.title || '').trim()) ? 'https://' + it.title.trim() : '';
+      const tm = (it.title || '').trim().match(/^([a-z0-9.-]+\.[a-z]{2,})(\/|$)/i);
+      const titleUrl = tm ? 'https://' + tm[1] : '';
       if (isDenylisted(it.url) || (titleUrl && isDenylisted(titleUrl))) return;
       if (!isChinaTopic(question.slice(0, 500)) && !isChinaTopic(queryText.slice(0, 500)) &&
           (isBlockedSource(it.url) || (titleUrl && isBlockedSource(titleUrl)))) return;
       kept.push(it);
-      indexMap[i + 1] = kept.length;
+      indexMap[(it.origIndex || i) + 1] = kept.length;
     });
     return { items: kept, indexMap: indexMap };
   }
@@ -3109,8 +3246,13 @@ function askGemini(question, media, s, searchQuery) {
       const cleaned2 = cleanSources(res2.sources);
       return finishAnswer(res2.text, cleaned2.items, cleaned2.indexMap);
     }
-    // 主要模型的錯誤比較嚴重（退役/每天額度）就講主要的，不要被備用
-    // 模型的暫時錯誤蓋掉、讓使用者一直重試沒用的事。
+    // 講最快能恢復的那個錯誤：一邊每分鐘額度/暫時錯誤、一邊每天額度用完，
+    // 要叫使用者等一分鐘，不是明天再試。
+    const recoverable = function (r) {
+      return r.code >= 500 || r.code === 0 || (r.code === 429 && !/PerDay/i.test(r.body || ''));
+    };
+    if (recoverable(res2) && !recoverable(res)) return friendlyGeminiError(res2.code, res2.body, fallback);
+    if (recoverable(res) && !recoverable(res2)) return friendlyGeminiError(res.code, res.body, primary);
     if (res.code === 404 || (res.code === 429 && /PerDay/i.test(res.body || ''))) {
       return friendlyGeminiError(res.code, res.body, primary);
     }
@@ -3238,10 +3380,10 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
   // askGemini 會用同一份編號附上真正的清單，模型自己寫的清單會被拿掉。
   const chunks = (cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
   const sources = [];
-  chunks.forEach(function (c) {
+  chunks.forEach(function (c, ci) {
     const w = c.web || {};
     if (w.uri && sources.every(function (s2) { return s2.url !== w.uri; })) {
-      sources.push({ title: w.title || '', url: w.uri });
+      sources.push({ title: w.title || '', url: w.uri, origIndex: ci });
     }
   });
   // 回答被截斷或後半被擋要明講，不能把半句話當完整判決送出去。
@@ -3344,13 +3486,20 @@ function downloadLineImage(messageId) {
     if (!bytes.length) return { ok: false, reason: 'failed' }; // 0 bytes 送去 Gemini 只會得到看不懂的 400
     if (bytes.length > VIDEO_MAX_BYTES) return { ok: false, reason: 'tooBig' };
     // 圖片型別看檔頭，不要一律標 image/jpeg（PNG/WebP 標錯可能被拒）。
-    let mimeType = 'image/jpeg';
-    if (bytes[0] === -119 && bytes[1] === 80) mimeType = 'image/png';
-    else if (bytes[0] === 71 && bytes[1] === 73) mimeType = 'image/gif';
-    else if (bytes.length > 12 && bytes[8] === 87 && bytes[9] === 69) mimeType = 'image/webp';
+    const u = function (i) { return bytes[i] & 0xff; };
+    let mimeType = '';
+    if (u(0) === 0x89 && u(1) === 0x50 && u(2) === 0x4e && u(3) === 0x47) mimeType = 'image/png';
+    else if (u(0) === 0xff && u(1) === 0xd8 && u(2) === 0xff) mimeType = 'image/jpeg';
+    else if (u(0) === 0x47 && u(1) === 0x49 && u(2) === 0x46) mimeType = 'image/gif';
+    else if (bytes.length > 12 && u(0) === 0x52 && u(8) === 0x57 && u(9) === 0x45 && u(10) === 0x42 && u(11) === 0x50) mimeType = 'image/webp';
+    if (!mimeType) {
+      console.log('圖片格式不支援（檔頭 ' + [u(0), u(1), u(2), u(3)].join(',') + '）');
+      return { ok: false, reason: 'unsupported' };
+    }
     return { ok: true, data: Utilities.base64Encode(bytes), mimeType: mimeType };
   } catch (err) {
     console.log('下載圖片失敗: ' + err);
+    if (/too large|exceeds|size limit/i.test(String(err))) return { ok: false, reason: 'tooBig' };
     return { ok: false, reason: 'failed' };
   }
 }
@@ -3373,6 +3522,7 @@ function downloadLineVideo(messageId) {
           headers: { Authorization: 'Bearer ' + token },
           muteHttpExceptions: true
         });
+        if (st.getResponseCode() >= 500 || st.getResponseCode() === 429) continue; // 暫時錯誤等下一輪，不要直接判失敗
         if (st.getResponseCode() !== 200) return { ok: false, reason: 'failed' };
         let status = '';
         try { status = JSON.parse(st.getContentText()).status || ''; } catch (e) { status = ''; }
@@ -3393,10 +3543,10 @@ function downloadLineVideo(messageId) {
     let mimeType = 'video/mp4';
     try {
       const h = res.getHeaders() || {};
-      // 只要型別本身，參數（codecs=...）不要原樣送給 Gemini；
-      // 不是 video/* 的標頭（octet-stream、錯誤頁）不要轉送，退回 mp4。
-      const ct = String(h['Content-Type'] || h['content-type'] || '').split(';')[0].trim().toLowerCase();
-      if (ct.indexOf('video/') === 0) mimeType = ct;
+      let ct = '';
+      Object.keys(h).forEach(function (k) { if (k.toLowerCase() === 'content-type') ct = String(h[k]).split(';')[0].trim().toLowerCase(); });
+      // 只轉送 Gemini 支援的影片型別；其他（matroska、octet-stream）退回 mp4。
+      if (['video/mp4', 'video/webm', 'video/quicktime', 'video/x-msvideo', 'video/mpeg'].indexOf(ct) !== -1) mimeType = ct;
     } catch (e) { mimeType = 'video/mp4'; }
     return { ok: true, data: Utilities.base64Encode(bytes), mimeType: mimeType };
   } catch (err) {
@@ -3423,7 +3573,7 @@ function checkVideo(token, messageId, pushTo, s, question) {
     replyOrPush(token, errMsg, s, pushTo);
     return;
   }
-  const answer = askGemini(question || '請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
+  const answer = askGemini(question || '請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s, question || '');
   replyOrPush(token, answer || '查核服務這次沒有產生回答，晚點再試一次。', s, pushTo);
 }
 
