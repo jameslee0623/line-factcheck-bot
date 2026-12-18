@@ -1094,7 +1094,7 @@ t('75. reply quoting an image checks the image', () => {
   e.sb.handleEvent(groupEv({ userId: 'U1', message: { id: 'm2', type: 'text', text: '查', quotedMessageId: 'im1' } }));
   eq(geminiCalls(e).length, 2, 'quoted image checked');
   const payload = JSON.stringify(geminiCalls(e)[1].opts.payload);
-  assert(payload.indexOf('ZmFrZS1qcGVnLWJ5dGVz') !== -1, 'image bytes sent again');
+  assert(payload.indexOf('/9j/4GZha2UtanBlZy1ieXRlcw==') !== -1, 'image bytes sent again');
 });
 
 t('76. join event replies with the hello message', () => {
