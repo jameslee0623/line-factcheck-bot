@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.26', () => {
+t('14. doPost logs Bot version 1.3.27', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.26') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.27') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.26') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.27') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.26') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.27') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3465,7 +3465,9 @@ t('252. ?setup with all keys set shows ok everywhere and leaks no key values', (
   e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('WATCHDOG_INTERVAL', '15');
-  e.props.set('DENY_META', JSON.stringify({ total: 1000 }));
+  const denyText = e.sb.encodeDenylist(['example-farm.com']);
+  e.props.set('DENY_0', denyText);
+  e.props.set('DENY_META', JSON.stringify({ total: 1, count: 1, chars: denyText.length, hash: e.sb.denyHash(denyText) }));
   e.props.set('LISTS_UPDATED', new Date().toISOString().slice(0, 10));
   const html = setupHtml(e);
   assert(html.indexOf('11 / 12 項正常') !== -1, '11 of 12 ok (OA reminder row always warns): ' + html.slice(0, 400));
@@ -4483,6 +4485,18 @@ t('350. round10: chunked members, grounding domain label, hostOf encoded dot, ch
   assert(e.sb.isChinaTopic('中華人民共和國宣布'), 'formal name is china topic');
   assert(!e.sb.isChinaTopic('中華民國宣布'), 'ROC is not china topic');
   assert(e.sb.firstUrl('看 https://example.com/a👍') === 'https://example.com/a', 'emoji trimmed');
+});
+
+t('351. round11: chunked allow list, formatSourceList malformed host, idna strip', () => {
+  const e = fresh();
+  const many = {}; for (let i = 0; i < 300; i++) many['U' + i] = '成員' + i;
+  e.props.set('GROUP_MEMBERS_G9', JSON.stringify(many));
+  e.sb.setAllowed('G9', 'U1', false);
+  eq(e.sb.isAllowed('G9', 'U2'), true, 'chunked allow other on');
+  eq(e.sb.isAllowed('G9', 'U1'), false, 'chunked allow toggled off');
+  const list = e.sb.formatSourceList([{ title: 'x', url: 'https://exa(mple.com/a' }]);
+  assert(list.indexOf('exa(mple.com') !== -1, 'malformed host no crash');
+  eq(e.sb.hostOf('https://xinhuanet\u180e.com/a'), 'xinhuanet.com', 'idna ignored stripped');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
