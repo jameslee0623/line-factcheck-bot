@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.40';
+const SCRIPT_VERSION = '1.3.41';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -423,13 +423,14 @@ function setupPage() {
     const exaResult = withLock(function () {
       const again = setupExaCachedResult();
       if (again !== null) return again === '1' ? 'ok-cached' : 'bad-cached';
-      return null;
+      if (CacheService.getScriptCache().get('setup_exa_testing')) return 'testing';
+      CacheService.getScriptCache().put('setup_exa_testing', '1', 60);
+      return 'claim';
     }, true);
     if (exaResult === 'ok-cached') row('Exa 搜尋', 'ok', '有效（6 小時內測過）');
     else if (exaResult === 'bad-cached') row('Exa 搜尋', 'bad', '無效或連不上（10 分鐘內測過；查核改用 Google 搜尋）');
-    else if (CacheService.getScriptCache().get('setup_exa_testing')) row('Exa 搜尋', 'warn', '正在測試中，請稍後重新整理');
+    else if (exaResult !== 'claim') row('Exa 搜尋', 'warn', '正在測試中，請稍後重新整理');
     else try {
-      try { CacheService.getScriptCache().put('setup_exa_testing', '1', 60); } catch (e) {}
       const exa = UrlFetchApp.fetch('https://api.exa.ai/search', {
         method: 'post', contentType: 'application/json',
         headers: { 'x-api-key': propTrim('EXA_API_KEY', '') },
@@ -1062,7 +1063,7 @@ function fetchLinkText(url) {
     if (!charsetMatch) {
       try {
         const probe = res.getContentText().slice(0, 4096);
-        charsetMatch = probe.match(/charset\s*=\s*["']?([a-z0-9_-]+)["']?/i);
+        charsetMatch = probe.match(/<meta[^>]+charset\s*=\s*["']?([a-z0-9_-]+)/i);
       } catch (e) {}
     }
     try {
@@ -1256,6 +1257,7 @@ function linkEnrichment(url, s, messageText) {
     }
     if (yt.transcript) return { extra: '\n\nYouTube 影片標題：' + (yt.title || '') + (yt.description ? '\n簡介：' + safeSlice(yt.description, 1000) : '') + '\n字幕：\n' + safeSlice(yt.transcript, 4000), searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
     if (!yt.title && !yt.description && !yt.transcript) {
+      if (yt.unavailable) return { extra: '\n\n（這支 YouTube 影片無法播放或已下架，讀不到內容，請不要猜影片內容。）', searchText: '' };
       const bare2 = removeUrl(messageText || '', url).replace(/[\s。！？；：、，.!?;:「」『』【】()（）…👍]/g, '').length === 0;
       if (bare2) return { extra: '', searchText: '', failed: true };
       return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片內容。）', searchText: '' };
@@ -1267,7 +1269,7 @@ function linkEnrichment(url, s, messageText) {
       // 搜尋帶簡介：只搜標題常常搜不到影片主張的重點。
       return { extra: extra, searchText: ((yt.title || '') + ' ' + (yt.description || '')).trim() };
     }
-    let extra = '\n\nYouTube 影片標題：' + yt.title + '（沒有字幕，只能看標題和簡介）';
+    let extra = '\n\nYouTube 影片標題：' + yt.title + (yt.description ? '（沒有字幕，只能看標題和簡介）' : '（沒有字幕，只能看標題）');
     if (yt.description) extra += '\n簡介：' + safeSlice(yt.description, 1000);
     return { extra: extra, searchText: ((yt.title || '') + ' ' + (yt.description || '')).trim() };
   }
@@ -1282,9 +1284,19 @@ function linkEnrichment(url, s, messageText) {
   }
   LAST_FETCH_FINAL_URL = '';
   let page = fetchLinkText(url);
-  if (page && LAST_FETCH_FINAL_URL && LAST_FETCH_FINAL_URL !== url &&
-      (urlPath(url).length > 1 || /[?&][^=]+=[^&]/.test(url)) &&
-      (urlPath(LAST_FETCH_FINAL_URL) === '/' || /(^|\/)(login|signin|sign-in|consent|paywall|404)(\.|\/|$)/i.test(urlPath(LAST_FETCH_FINAL_URL)))) page = '';
+  if (page && LAST_FETCH_FINAL_URL) {
+    const normPath = function (u) {
+      let p = urlPath(u) || '/';
+      try { p = decodeURIComponent(p); } catch (e) {}
+      const segs = [];
+      p.split('/').forEach(function (sg) { if (sg === '..') segs.pop(); else if (sg && sg !== '.') segs.push(sg); });
+      return '/' + segs.join('/');
+    };
+    const fp = normPath(LAST_FETCH_FINAL_URL), op = normPath(url);
+    const badFinal = fp === '/' || /^\/(home|index(\.[a-z]+)?)$/i.test(fp) ||
+      /(^|\/)(login|log-in|login-page|wp-login|signin|sign-in|sign_in|consent|paywall|404|not-found|page-not-found|error404|error|auth|subscribe|登入)(\.|\/|$)/i.test(fp);
+    if (badFinal && fp !== op) page = '';
+  }
   // 登入牆/同意頁（Facebook、Instagram 貼文常回 200 的登入頁）：抓到的
   // 不是文章，是「請登入」樣板，拿去當內文只會得到自信的錯誤查核。
   // 短文 + 登入字眼就當讀取失敗，走下面的警告路。
@@ -1300,7 +1312,7 @@ function linkEnrichment(url, s, messageText) {
   if (page && page.length < 1500 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
   if (page && page.length < 100 && /\bloading\b|載入中|please wait|enable javascript/i.test(page)) page = '';
-  if (page && page.length < 500) { const head = page.slice(0, 200); const mk = head.search(/(404(?![0-9]|[家間個人次%])|找不到(這|該)?(篇文章|頁面|網頁)|page not found|redirecting)/i);
+  if (page && page.length < 500 || page && /(404\s*(page\s*)?not\s*found|page\s*not\s*found|找不到(這|該)?(篇文章|頁面|網頁))/i.test(page.slice(0, 300)) && /回首頁|back to (the )?home/i.test(page.slice(0, 800))) { const head = page.slice(0, 200); const mk = head.search(/(404(?![0-9]|[家間個人次%])|找不到(這|該)?(篇文章|頁面|網頁)|page not found|redirecting)/i);
     if (mk !== -1 && (/回首頁|back to (the )?home/i.test(page) || (mk < 30 && !/說明|是什麼|錯誤代碼|怎麼辦|如何修復|解決方法/.test(head)))) page = ''; } // 短文提到 404 代碼本身是內容，不是空殼
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
@@ -1770,7 +1782,7 @@ function exaSearch(query, s) {
       let query = '';
       const qm = r.url.match(/\?([^#]*)/); const frag = (r.url.match(/#(.+)$/) || [])[1] || '';
       if (qm) query = qm[1].split('&').filter(function (kv) { return !/^(utm_|fbclid|gclid|ref=|output=1$|amp(=|&|$))/i.test(kv); }).sort().join('&');
-      const dedupeKey = hostOf(r.url).replace(/^(m|amp|mobile)\./, '') + ((r.url.match(/^https?:\/\/[^/?#:]+(:\d+)/i) || [])[1] || '') + urlPath(r.url).replace(/\/(amp|amp\.html?)$/i, '').replace(/^\/amp\//i, '/').replace(/\/$/, '') + '?' + query + (frag.indexOf('/') !== -1 ? '#' + frag : '');
+      const portM = (r.url.match(/^https?:\/\/[^/?#:]+(:(\d+))/i) || []); const portPart = (portM[2] && portM[2] !== '443' && portM[2] !== '80') ? portM[1] : ''; let dpath = urlPath(r.url); try { dpath = decodeURIComponent(dpath); } catch (e) {} dpath = dpath.replace(/\/{2,}/g, '/'); const dedupeKey = hostOf(r.url).replace(/^(m|amp|mobile)\./, '') + portPart + dpath.replace(/\/(amp|amp\.html?)$/i, '').replace(/^\/amp\//i, '/').replace(/\/$/, '') + '?' + query + (frag.indexOf('/') !== -1 ? '#' + frag : '');
       const highlights = (Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '')).trim();
       const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/(?:【[^】]{0,60}(來源|官方|權威|主流媒體|一般網站|中國官媒)[^】]{0,20}】|[［〔（\[]\s*(官方來源|官方媒體|權威來源|主流媒體|一般網站|中國官媒|來源標籤|可信來源)[^】］〕）\]]{0,8}[】］〕）\]])/g, '').replace(/\s+/g, ' ').trim(), 500); // highlights 是跟問題相關的摘錄，優先於文章開頭
@@ -1780,7 +1792,7 @@ function exaSearch(query, s) {
       if (typeof r.publishedDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(r.publishedDate)) {
         const d = r.publishedDate.slice(0, 10);
         const parsed = Date.parse(d);
-        if (!isNaN(parsed) && parsed <= Date.now() + 86400000) item.date = d;
+        if (!isNaN(parsed) && parsed <= Date.now() + 86400000 && new Date(parsed).toISOString().slice(0, 10) === d) item.date = d;
       }
       if (seenUrls[dedupeKey] !== undefined) {
         // 同一篇文章後面那筆內容更豐富就換掉，不要被只有標題的第一筆擋住。
@@ -2006,7 +2018,7 @@ function doPost(e) {
     pingOnActivity();
     // 面板按鈕先處理：一批事件裡前面的慢查核（影片幾分鐘）會讓後面
     // 按鈕的 replyToken 過期，點了沒反應。按鈕處理很快，先做。
-    const events = data.events || [];
+    const events = (Array.isArray(data.events) ? data.events : []).filter(function (ev) { return ev && typeof ev === 'object' && ev.type; });
     // 按鈕先於群組慢查核，但不能跳過擁有者自己的 1:1 文字（順序顛倒會
     // 把先打的值吃成設定、或先清掉等輸入狀態）。擁有者 DM 與按鈕照原順序。
     const ownerId0 = settings().ownerId;
@@ -2054,6 +2066,7 @@ function rememberMessage(chatId, msg, senderName, s) {
   withLock(function () { rememberMessageInner(chatId, msg, senderName, s); }, true); // 拿不到鎖就跳過：蓋掉舊清單比少記一則更糟
 }
 function forgetMessage(chatId, messageId) {
+  try { CacheService.getScriptCache().put('unsent:' + chatId + ':' + messageId, '1', 21600); } catch (e) {}
   // 刪除是冪等的：拿不到鎖也照刪，收回的訊息不能因為鎖忙就留著被引用。
   withLock(function () {
     try {
@@ -2068,6 +2081,7 @@ function forgetMessage(chatId, messageId) {
 }
 function rememberMessageInner(chatId, msg, senderName, s) {
   try {
+    if (CacheService.getScriptCache().get('unsent:' + chatId + ':' + msg.id)) return; // 已收回：原訊息晚到也不能記回來
     const cache = CacheService.getScriptCache();
     const key = recentKey(chatId);
     let list = [];
@@ -2083,7 +2097,7 @@ function rememberMessageInner(chatId, msg, senderName, s) {
       type: msg.type,
       text: safeSlice(msg.text || '', 8000),
       sender: senderName || '',
-      t: now
+      t: Math.min(now, CURRENT_EVENT_TS || now)
     });
     while (list.length > maxCount) list.shift();
     // cache 一格最多 100KB：20 則 × 8000 字全是中文會超，超了整格寫不進去、
@@ -2520,6 +2534,14 @@ function stripTrigger(text, triggers) {
 // ---------- 設定面板：文字操作 ----------
 // 擁有者在 1:1 傳的文字。回傳 true 表示這則訊息被面板吃掉了，不再查核。
 function handlePanelText(token, text, userId, s) {
+  const dmTs = Math.min(CURRENT_EVENT_TS || 0, Date.now() + 300000);
+  const dmStale = withLock(function () {
+    const last = parseInt(prop('PANEL_LAST_TS', '0'), 10) || 0;
+    if (dmTs && last && dmTs < last && (text === '取消' || panelState(userId).step || text === '群組' || text === '提示詞' || /^字數\s+\d+$/.test(text))) return true;
+    if (dmTs && (text === '取消' || panelState(userId).step || text === '群組' || text === '提示詞' || /^字數\s+\d+$/.test(text))) safeSetProp('PANEL_LAST_TS', String(Math.max(last, dmTs)));
+    return false;
+  }, true);
+  if (dmStale) return true; // 舊的面板文字晚到：吃掉，不查核也不改設定
   // 取消：離開進行中的設定，回到面板。沒有進行中的設定時不攔，
   // 讓它照正常訊息處理（擁有者也可能想查核「取消」相關的說法）。
   if (text === '取消' && panelState(userId).step) {
@@ -2648,9 +2670,14 @@ function handlePostback(ev) {
   }
   const userId = src.userId;
   // 亂序執行防護：舊按鈕事件晚到不能蓋掉擁有者後來的操作。
-  const lastPanelTs = parseInt(prop('PANEL_LAST_TS', '0'), 10) || 0;
-  if (ev.timestamp && lastPanelTs && ev.timestamp < lastPanelTs) return;
-  if (ev.timestamp) safeSetProp('PANEL_LAST_TS', String(Math.max(lastPanelTs, ev.timestamp)));
+  const evTs = Math.min(ev.timestamp || 0, Date.now() + 300000);
+  const panelStale = withLock(function () {
+    const lastPanelTs = parseInt(prop('PANEL_LAST_TS', '0'), 10) || 0;
+    if (evTs && lastPanelTs && evTs < lastPanelTs) return true;
+    if (evTs) safeSetProp('PANEL_LAST_TS', String(Math.max(lastPanelTs, evTs)));
+    return false;
+  }, true);
+  if (panelStale !== false) return; // 過期或拿不到鎖都不動作，避免亂序蓋掉
   const data = (ev.postback && ev.postback.data) || '';
   const p = data.split(':');
   if (p[0] !== 'panel') return;
@@ -2913,7 +2940,7 @@ function groupListFlex(s, offset) {
     const members = readChunkedJson('GROUP_MEMBERS_' + gid);
     const n = Object.keys(members).length;
     let label = names[gid] || gid;
-    if (nameCounts[label] > 1) label = label + '（…' + gid.slice(-4) + '）'; // 同名群組/多人聊天室加尾碼分辨
+    if (nameCounts[label] > 1) label = '（…' + gid.slice(-4) + '）' + label; // 同名群組/多人聊天室加尾碼分辨
     return flexRow(label, n + ' 位成員', flexBtn('選擇', 'panel:group:' + gid + ':0:' + offset), s.dark);
   });
   if (!rows.length) {
@@ -2938,7 +2965,7 @@ function memberFlex(groupId, s, offset, groupOffset) {
   ids.forEach(function (uid) { const n = members[uid] || uid; nameCounts[n] = (nameCounts[n] || 0) + 1; });
   const rows = shown.map(function (uid) {
     let label = members[uid] || uid;
-    if (nameCounts[label] > 1) label = label + '（…' + uid.slice(-4) + '）';
+    if (nameCounts[label] > 1) label = '（…' + uid.slice(-4) + '）' + label;
     return flexRow(label, isAllowed(groupId, uid) ? '開' : '關', flexBtn('切換', 'panel:user:' + groupId + ':' + uid + ':' + offset + ':' + (groupOffset || 0) + ':' + (isAllowed(groupId, uid) ? 'off' : 'on')), s.dark);
   });
   if (!rows.length) {
@@ -3089,9 +3116,9 @@ function pendingNotices() {
   try {
     const p = JSON.parse(raw);
     if (Array.isArray(p)) return p.filter(function (n) { return n && n.text; });
-    if (typeof p === 'string' && p) return [{ ts: 1, text: p }];
+    if (typeof p === 'string' && p) return [{ ts: Date.now() - 86400000, text: p }];
     return [];
-  } catch (e) { return [{ ts: 1, text: raw }]; } // 舊版純文字格式
+  } catch (e) { return [{ ts: Date.now() - 86400000, text: raw }]; } // 舊版純文字格式
 }
 function monthlyPush(ownerId, message) {
   // 先排隊再推：推播中途被殺，通知還在佇列，守望者會補推（可能重複一則）。
@@ -3106,6 +3133,15 @@ function monthlyPush(ownerId, message) {
 }
 function drainPendingNotices(ownerId) {
   if (!ownerId) return;
+  const drainClaim = withLock(function () {
+    if (CacheService.getScriptCache().get('drain_notices')) return false;
+    CacheService.getScriptCache().put('drain_notices', '1', 120);
+    return true;
+  }, true);
+  if (!drainClaim) return;
+  try { drainPendingNoticesInner(ownerId); } finally { try { CacheService.getScriptCache().remove('drain_notices'); } catch (e) {} }
+}
+function drainPendingNoticesInner(ownerId) {
   const pending = pendingNotices().filter(function (n) { return ((n.ts || 0) > Date.now() && (n.ts || 0) < Date.now() + 7 * 86400000) || Date.now() - (n.ts || 0) < 7 * 86400000; });
   const due = pending.filter(function (n) { return (n.ts || 0) <= Date.now(); });
   if (!due.length) {
@@ -3125,6 +3161,15 @@ function drainPendingNotices(ownerId) {
   }, false);
 }
 function monthlyModelCheck() {
+  const claim = withLock(function () {
+    if (CacheService.getScriptCache().get('monthly_running')) return false;
+    CacheService.getScriptCache().put('monthly_running', '1', 600);
+    return true;
+  }, true);
+  if (!claim) { console.log('每月檢查已在跑，跳過重複執行'); return; }
+  try { monthlyModelCheckInner(); } finally { try { CacheService.getScriptCache().remove('monthly_running'); } catch (e) {} }
+}
+function monthlyModelCheckInner() {
   if (!EXEC_START) { EXEC_START = Date.now(); BATCH_START = EXEC_START; }
   safeSetProp('MONTHLY_LAST_ATTEMPT', new Date().toISOString()); // 完成才記 LAST_RUN：被殺/丟例外時守望者補跑
   const monthlyStart = Date.now();
@@ -3442,6 +3487,8 @@ function watchdogAlert(ownerId, message, kind) {
 function watchdogCheck() {
   if (!EXEC_START) { EXEC_START = Date.now(); BATCH_START = EXEC_START; }
   ensureMonthlyTrigger();
+  // 先 ping 再跑每月補跑：補跑可能跑幾分鐘甚至被殺，外部監控不能被拖住。
+  if (propTrim('GEMINI_API_KEY', '')) { pingHealthchecks(numProp('WATCHDOG_FAILS', 0) >= 2); safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString()); }
   const lastMonthly = Date.parse(prop('MONTHLY_LAST_RUN', '') || '') || 0;
   const lastAttempt = Date.parse(prop('MONTHLY_LAST_ATTEMPT', '') || '') || 0;
   const attemptStale = !lastAttempt || lastAttempt > Date.now() || Date.now() - lastAttempt > 10 * 60000;
@@ -3476,7 +3523,7 @@ function watchdogCheck() {
   }
   // 已確認壞掉（連續失敗 2 次以上）就打 /fail 讓外部監控變紅；
   // 還沒確認就正常 ping。ping 在測試前，程式活著的證據不被測試拖住。
-  pingHealthchecks(numProp('WATCHDOG_FAILS', 0) >= 2);
+  // ping 已在每月補跑前送出，這裡不重複。
   // 每次跑都蓋時間：?setup 的「守望者最後回報」看這個判斷排程有沒有在跑。
   // 只在測模型成功時蓋的話，間隔跳過測試的幾次會讓時間看起來停住。
   // 用 safeSetProp：屬性滿了寫不進去也不能讓測試和警報整段死掉。
@@ -3588,7 +3635,7 @@ function stripModelSources(text) {
     }
     if (!isList) continue;
     const listHead = lines.slice(0, 5).join('\n');
-    if (!/https?:\/\/|\bwww\.[a-z0-9-]+\.[a-z]{2,}|^\s*[-•*]\s*[a-z0-9-]+(\.[a-z0-9-]+)+\s*$/im.test(listHead)) continue; // [n] 是證據句的引用，不是來源清單證明
+    if (!/https?:\/\/|\bwww\.[a-z0-9-]+\.[a-z]{2,}|^\s*(?:[-•*]|\d+[.、)]|\(\d+\))\s*.*\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b|^\s*[a-z0-9-]+(?:\.[a-z0-9-]+)+\s*$/im.test(listHead)) continue; // [n] 是證據句的引用，不是來源清單證明
     let body = (t.slice(0, m.index) + (/[。！？]/.test(m[1]) ? m[1] : '')).trim();
     const kept = [];
     let inList = true;
@@ -3618,7 +3665,7 @@ function formatSourceList(items) {
     // 只拿掉標題裡跟來源自己網域相同的 token 和標籤偽造，
     // 不要把 U.S.、3.5 這種正常標題內容一起刪掉。
     const ownHost = it._displayDomain || hostOf(it.url);
-    let rawTitle = (it.title || '').replace(/https?:\/\/\S+/g, '').replace(/(?:【[^】]{0,60}(來源|官方|權威|主流媒體|一般網站|中國官媒)[^】]{0,20}】|[［〔（\[]\s*(官方來源|官方媒體|權威來源|主流媒體|一般網站|中國官媒|來源標籤|可信來源)[^】］〕）\]]{0,8}[】］〕）\]])/g, '').replace(/\[[\d,\s-]+\]/g, '');
+    let rawTitle = (it.title || '').replace(/https?:\/\/\S+/g, '').replace(/\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/gi, '').replace(/\(\s*(官方來源|官方媒體|權威來源|主流媒體|一般網站|中國官媒|可信來源)[^)]{0,8}\)/g, '').replace(/(?:【[^】]{0,60}(來源|官方|權威|主流媒體|一般網站|中國官媒)[^】]{0,20}】|[［〔（\[]\s*(官方來源|官方媒體|權威來源|主流媒體|一般網站|中國官媒|來源標籤|可信來源)[^】］〕）\]]{0,8}[】］〕）\]])/g, '').replace(/\[[\d,\s-]+\]/g, '');
     if (ownHost) rawTitle = rawTitle.replace(new RegExp('\\b(?:www\\.)?' + ownHost.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'gi'), '');
     const t = safeSlice(rawTitle.replace(/\s+/g, ' ').trim(), 60);
     // grounding 的 url 是 Google 轉址：顯示真網域，長輩才看得出是誰。
@@ -3666,27 +3713,63 @@ function stripCitationMarkers(text) {
   return out;
 }
 function scrubBodyUrls(text, allowedUrls) {
-  // 允許的網址先換成佔位符保護：後面的裸網域 pass 會再掃到已保留的
-  // 子網域網址（news.example.com/a 裡的 example.com/a），把路徑吃掉。
   const kept = [];
-  let body = stripModelSources(text);
+  let body = stripModelSources(text).replace(/\u0001\d+\u0002/g, '');
+  // 允許網址的變體（http/https、www 有無、裸 host+path、大小寫）都算允許。
+  const allowed = {};
+  Object.keys(allowedUrls || {}).forEach(function (u) {
+    if (!u) return;
+    allowed[u] = true; allowed[u.toLowerCase()] = true;
+    const m = u.match(/^https?:\/\/(.+)$/i);
+    if (m) {
+      const rest = m[1];
+      allowed['https://' + rest] = true; allowed['http://' + rest] = true; allowed[rest] = true;
+      const noWww = rest.replace(/^www\./i, '');
+      allowed['https://www.' + noWww] = true; allowed['http://www.' + noWww] = true;
+      allowed['www.' + noWww] = true; allowed[noWww] = true;
+      Object.keys(allowed).forEach(function (k) { allowed[k.toLowerCase()] = true; });
+    }
+  });
+  const isAllowed = function (u) { return !!(allowed[u] || allowed[String(u).toLowerCase()]); };
+  // 佔位符保護只在邊界成立時：後面接 @ 或路徑字元表示這是另一個網址
+  // 的前綴（cdc.gov@evil.com），不能保護。
   Object.keys(allowedUrls || {}).forEach(function (u) {
     if (!u || body.indexOf(u) === -1) return;
-    const ph = '\u0001' + kept.length + '\u0002';
-    kept.push(u);
-    body = body.split(u).join(ph);
+    let out = '', idx = 0, changed = false;
+    while (true) {
+      const i = body.indexOf(u, idx);
+      if (i === -1) { out += body.slice(idx); break; }
+      const before = i > 0 ? body.charAt(i - 1) : '';
+      const after = body.charAt(i + u.length);
+      if (/[A-Za-z0-9@._~:\/?#\[\]!$&'()*+,;=%-]/.test(after) || /[A-Za-z0-9@._-]/.test(before)) {
+        out += body.slice(idx, i + u.length); idx = i + u.length; continue;
+      }
+      if (!changed) { kept.push(u); changed = true; }
+      out += body.slice(idx, i) + '\u0001' + (kept.length - 1) + '\u0002';
+      idx = i + u.length;
+    }
+    body = out;
   });
   body = body
-    .replace(/\[([^\]]+)\]\(((?:https?:\/\/|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)[^)\s]+)\)/gi, function (mm, label, u) { return allowedUrls[u] || allowedUrls['https://' + u] ? mm : label; })
+    .replace(/([a-z0-9-])。(com|org|net|gov|edu|tw|io|co|info|news|cn|jp|kr|uk|de|fr|hk|sg|my|au|ca|in|br|ru|it|es|nl|nz|ie|ch|at|be|se|no|fi|dk|pl|tr|mx|ar|cl|pe|za|il|ae|eg|ng|ke|pk|bd|lk|np|mm|kh|la|mo|vn|th|ph|id|xyz|site|online|store|blog|app|dev|me|tv|cc|biz)(\/|\?|#)/gi, '$1.$2$3')
+    .replace(/\[([^\]]+)\]\(\s*<?((?:https?:\/\/|www\.|[a-z0-9-]+(?:\.[a-z0-9-]+)+\/)[^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/gi, function (mm, label, u) { return isAllowed(u) ? mm : label; })
     .replace(/https?:\/\/[^\s，。；、）】)]+/gi, function (u) {
-      if (allowedUrls[u]) return u;
+      if (isAllowed(u)) return u;
       const trail = (u.match(/[.,;:!?]+$/) || [''])[0];
       const core = u.slice(0, u.length - trail.length);
-      if (allowedUrls[core]) return core + trail;
+      if (isAllowed(core)) return core + trail;
       return hostOf(core) + trail;
     })
-    .replace(/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s，。；、）】)]*/gi, function (u) { return allowedUrls[u] || allowedUrls['https://' + u] || allowedUrls['http://' + u] ? u : u.replace(/^www\./i, '').split('/')[0]; })
-    .replace(/\b([a-z0-9-]+\.(?:com|org|net|gov|edu|tw|io|co|info|news|cn|jp|kr|uk|de|fr|hk|sg|my|au|ca|in|br|ru|it|es|nl|nz|ie|ch|at|be|se|no|fi|dk|pl|tr|mx|ar|cl|pe|za|il|ae|eg|ng|ke|pk|bd|lk|np|mm|kh|la|mo|vn|th|ph|id)(?:\.[a-z]{2})?)(?:\/|\?|:\d+\/)[^\s，。；、）】)]+/gi, function (u, host) { return allowedUrls[u] || allowedUrls['https://' + u] || allowedUrls['http://' + u] ? u : host; });
+    .replace(/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s，。；、）】)]*/gi, function (u) {
+      const trail = (u.match(/[.,;:!?]+$/) || [''])[0];
+      const core = u.slice(0, u.length - trail.length);
+      return isAllowed(core) ? u : core.replace(/^www\./i, '').split(/[/?#]/)[0] + trail;
+    })
+    .replace(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?:\/|\?|#|:\d+\/)[^\s，。；、）】)]+/gi, function (u, host) {
+      const trail = (u.match(/[.,;:!?]+$/) || [''])[0];
+      const core = u.slice(0, u.length - trail.length);
+      return isAllowed(core) ? u : host + trail;
+    });
   kept.forEach(function (u, i) { body = body.split('\u0001' + i + '\u0002').join(u); });
   return body;
 }
@@ -4172,7 +4255,7 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
   chunks.forEach(function (c, ci) {
     const w = c.web || {};
     const dup = sources.find(function (s2) { return s2.url === w.uri; });
-    if (w.uri && !dup) sources.push({ title: w.title || '', url: w.uri, origIndex: ci, dupIndex: [ci] });
+    if (w.uri && /^https?:\/\/[^\s]+$/i.test(w.uri) && hostOf(w.uri) && !/^https?:\/\/[^/?#]*@/i.test(w.uri) && !dup) sources.push({ title: w.title || '', url: w.uri, origIndex: ci, dupIndex: [ci] });
     else if (dup) dup.dupIndex.push(ci);
   });
   // 回答被截斷或後半被擋要明講，不能把半句話當完整判決送出去。

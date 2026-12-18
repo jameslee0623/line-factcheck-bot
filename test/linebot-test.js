@@ -405,11 +405,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.40', () => {
+t('14. doPost logs Bot version 1.3.41', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.40') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.41') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -967,13 +967,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.40') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.41') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.40') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.41') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4697,6 +4697,35 @@ t('366. round24: query article redirect to login is failure', () => {
     ? resp(302, '', null, 'text/html', { Location: '/en/login' })
     : resp(200, '<html><body><p>' + '請登入會員中心導覽列內容。'.repeat(80) + '</p></body></html>', null, 'text/html; charset=utf-8');
   assert(e.sb.linkEnrichment('https://news.example/?p=123', e.sb.settings(), 'x').extra.indexOf('讀取失敗') !== -1, 'login redirect failure');
+});
+
+t('367. round25: scrub userinfo spoof, variants, fake gTLD', () => {
+  const e = fresh();
+  const allowed = { 'https://cdc.gov': true, 'https://news.example.com/a/123': true };
+  let out = e.sb.scrubBodyUrls('看 https://cdc.gov@evil.com/fake', allowed);
+  assert(out.indexOf('@evil.com') === -1, 'userinfo spoof scrubbed: ' + out);
+  out = e.sb.scrubBodyUrls('看 news.example.com/a/123 和 www.news.example.com/a/123', allowed);
+  assert(out.indexOf('news.example.com/a/123') !== -1, 'bare variant kept: ' + out);
+  out = e.sb.scrubBodyUrls('看 evil.xyz/fake 和 evil.com#fake 和 [假](https://evil.com/fake "t")', {});
+  assert(out.indexOf('/fake') === -1 && out.indexOf('#fake') === -1, 'fake path scrubbed: ' + out);
+});
+t('368. round25: unsend tombstone blocks late remember', () => {
+  const e = fresh();
+  e.sb.forgetMessage('G1', 'M1');
+  e.sb.rememberMessage('G1', { id: 'M1', type: 'text', text: '收回的' }, 'x', e.sb.settings());
+  assert(!e.sb.findRecentMessage('G1', 'M1', e.sb.settings()), 'retracted not remembered');
+});
+t('369. round25: soft404 canonical same path kept, wp-login discarded', () => {
+  const e = fresh();
+  e.state.linkFn = (url, opts, resp) => url.indexOf('example.com/news/404') !== -1 && url.indexOf('www.') === -1
+    ? resp(302, '', null, 'text/html', { Location: 'https://www.example.com/news/404' })
+    : resp(200, '<html><body><p>' + '這是一篇真的文章內容，談的是公共衛生政策與數據。'.repeat(20) + '</p></body></html>', null, 'text/html; charset=utf-8');
+  assert(e.sb.linkEnrichment('https://example.com/news/404', e.sb.settings(), 'x').extra.indexOf('連結內文') !== -1, 'canonical kept');
+  const e2 = fresh();
+  e2.state.linkFn = (url, opts, resp) => url.indexOf('/article') !== -1
+    ? resp(302, '', null, 'text/html', { Location: '/wp-login.php?redirect_to=/article' })
+    : resp(200, '<html><body><p>' + '請登入會員中心導覽列內容。'.repeat(80) + '</p></body></html>', null, 'text/html; charset=utf-8');
+  assert(e2.sb.linkEnrichment('https://example.com/article', e2.sb.settings(), 'x').extra.indexOf('讀取失敗') !== -1, 'wp-login discarded');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
