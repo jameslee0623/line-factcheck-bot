@@ -31,7 +31,7 @@ function eq(a, b, msg) { if (a !== b) throw new Error((msg || '') + ' expected '
 function fresh() {
   const props = new Map();
   const cache = new Map();
-  const triggers = [];
+  const triggers = []; let triggerSeq = 0;
   const calls = [];   // every UrlFetchApp.fetch call {url, opts}
   const replies = []; // payloads sent to LINE reply endpoint
   const pushes = [];  // payloads sent to LINE push endpoint
@@ -191,16 +191,16 @@ function fresh() {
     ScriptApp: {
       getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }),
       getProjectTriggers: () => triggers.slice(),
-      deleteTrigger: (tr) => { const i = triggers.indexOf(tr); if (i !== -1) triggers.splice(i, 1); },
+      deleteTrigger: (tr) => { let i = triggers.findIndex(x => x.getUniqueId && tr.getUniqueId && x.getUniqueId() === tr.getUniqueId()); if (i === -1) i = triggers.indexOf(tr); if (i !== -1) triggers.splice(i, 1); },
       newTrigger: (fn) => ({
         timeBased: () => ({
           onMonthDay: (d) => ({
             atHour: (h) => ({
-              create: () => { const tr = { getHandlerFunction: () => fn, day: d, hour: h }; triggers.push(tr); return tr; },
+              create: () => { const id = 'tr' + (++triggerSeq); const tr = { getHandlerFunction: () => fn, getUniqueId: () => id, day: d, hour: h }; triggers.push(tr); return { getHandlerFunction: () => fn, getUniqueId: () => id, day: d, hour: h }; },
             }),
           }),
           everyMinutes: (m) => ({
-            create: () => { const tr = { getHandlerFunction: () => fn, minutes: m }; triggers.push(tr); return tr; },
+            create: () => { const id = 'tr' + (++triggerSeq); const tr = { getHandlerFunction: () => fn, getUniqueId: () => id, minutes: m }; triggers.push(tr); return { getHandlerFunction: () => fn, getUniqueId: () => id, minutes: m }; },
           }),
         }),
       }),
@@ -400,11 +400,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.15', () => {
+t('14. doPost logs Bot version 1.3.16', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.15') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.16') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -962,13 +962,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.15') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.16') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.15') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.16') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4247,6 +4247,14 @@ t('325. activity ping: throttled, needs key', () => {
   e.sb.pingOnActivity();
   e.sb.pingOnActivity();
   eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'throttled to once');
+});
+
+t('326. ensureWatchdogTrigger keeps the new trigger (uniqueId compare, not object identity)', () => {
+  const e = fresh();
+  e.sb.ensureWatchdogTrigger();
+  const wd = e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck');
+  eq(wd.length, 1, 'new trigger survives rebuild');
+  eq(wd[0].minutes, 15, 'at 15 minutes');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

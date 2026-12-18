@@ -89,7 +89,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.15';
+const SCRIPT_VERSION = '1.3.16';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -2425,6 +2425,9 @@ function watchdogCheck() {
     return;
   }
   pingHealthchecks();
+  // 每次跑都蓋時間：?setup 的「守望者最後回報」看這個判斷排程有沒有在跑。
+  // 只在測模型成功時蓋的話，間隔跳過測試的幾次會讓時間看起來停住。
+  setProp('WATCHDOG_LAST_OK', new Date().toISOString());
   // 觸發器每 15 分鐘跑、每次都 ping（ping 不花額度）；測模型花 Lite
   // 額度，30 分鐘測一次就好。ping 密一點，Google 跳過一次觸發器
   // 也不會讓 Healthchecks 誤報停機。
@@ -2470,8 +2473,12 @@ function ensureWatchdogTrigger() {
     if (watchdogExists() && prop('WATCHDOG_INTERVAL', '') === String(WATCHDOG_INTERVAL_MIN)) return true;
     // 先建新的、再刪舊的：建失敗時舊的還在，不會變成完全沒有守望者。
     const created = ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(WATCHDOG_INTERVAL_MIN).create();
+    // 不能用物件本身比對：getProjectTriggers() 回傳的是另一批物件，
+    // 同一個觸發器 !== 也成立，會把剛建好的也刪掉（2026-12-17 實測：
+    // 開面板重建後守望者整個消失）。要用 getUniqueId() 比。
+    const createdId = created.getUniqueId();
     ScriptApp.getProjectTriggers().forEach(function (tr) {
-      if (tr.getHandlerFunction() === 'watchdogCheck' && tr !== created) ScriptApp.deleteTrigger(tr);
+      if (tr.getHandlerFunction() === 'watchdogCheck' && (!tr.getUniqueId || tr.getUniqueId() !== createdId)) ScriptApp.deleteTrigger(tr);
     });
     setProp('WATCHDOG_INTERVAL', String(WATCHDOG_INTERVAL_MIN));
     console.log('守望者已排程：每 ' + WATCHDOG_INTERVAL_MIN + ' 分鐘檢查一次');
