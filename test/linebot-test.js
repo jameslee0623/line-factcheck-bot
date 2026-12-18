@@ -405,11 +405,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.38', () => {
+t('14. doPost logs Bot version 1.3.39', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.38') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.39') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -967,13 +967,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.38') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.39') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.38') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.39') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4644,6 +4644,44 @@ t('361. round22: panel chunk bound, trigger with ma, pending future, setup webho
   const html = setupHtml(e2);
   assert(html.indexOf('有效（查核小幫手）') !== -1, 'token still valid: ' + html.slice(0, 600));
   assert(html.indexOf('連不上 LINE webhook 接口') !== -1, 'webhook error separate');
+});
+
+t('362. round23: bare domain scrub, trust label evidence kept, citation range', () => {
+  const e = fresh();
+  const out = e.sb.attachSources('見 cdc.gov/fake-page 和 [CDC](cdc.gov/fake) [15-30] 結尾。', [], 8, true);
+  assert(out.indexOf('cdc.gov/fake') === -1, 'bare domain path scrubbed: ' + out);
+  assert(out.indexOf('[21') === -1 && out.indexOf('30]') === -1, 'range tail dropped: ' + out);
+  e.props.set('EXA_API_KEY', 'k');
+  e.state.exa = { results: [{ title: '（官方數據顯示今年病例增加）疫苗', url: 'https://example.com/a', highlights: ['（來源：衛生福利部）內容'] }] };
+  const r = e.sb.exaSearch('疫苗', e.sb.settings());
+  assert(r[0].title.indexOf('官方數據') !== -1, 'evidence parenthetical kept: ' + r[0].title);
+  assert(r[0].content.indexOf('衛生福利部') !== -1, 'attribution kept: ' + r[0].content);
+});
+
+t('363. round23: redirect origin query, final-url soft404, sameLink port/frag, removeUrl punct', () => {
+  const e = fresh();
+  e.state.linkFn = (url, opts, resp) => url === 'https://example.com?article=1'
+    ? resp(302, '', null, 'text/html', { Location: '/article/2' })
+    : resp(200, '<html><body><p>文章內容在這裡說明事情。</p></body></html>', null, 'text/html; charset=utf-8');
+  e.sb.fetchLinkText('https://example.com?article=1');
+  assert(e.calls.some(c => c.url === 'https://example.com/article/2'), 'origin without query: ' + e.calls.map(c => c.url).join(','));
+  const e2 = fresh();
+  e2.state.linkFn = (url, opts, resp) => url === 'https://news.example/article/123'
+    ? resp(302, '', null, 'text/html', { Location: '/' })
+    : resp(200, '<html><body><p>' + '首頁頭條新聞內容。'.repeat(50) + '</p></body></html>', null, 'text/html; charset=utf-8');
+  assert(e2.sb.linkEnrichment('https://news.example/article/123', e2.sb.settings(), 'x').extra.indexOf('讀取失敗') !== -1, 'redirect home is failure');
+  eq(e.sb.sameLink('https://app.example/#/a/1', 'https://app.example/#/a/2'), false, 'hash route differs');
+  eq(e.sb.sameLink('https://example.com:8443/a', 'https://example.com/a'), false, 'port differs');
+  assert(e.sb.removeUrl('看 https://a.com/x 和 https://a.com/x.b', 'https://a.com/x').indexOf('https://a.com/x.b') !== -1, 'longer url kept');
+});
+
+t('364. round23: panel evTs, comma question not triggers, synthetic 404 notice', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('PANEL_Uowner', JSON.stringify({ step: 'await_triggers', ts: Date.now(), evTs: Date.now() - 60000 }));
+  e.sb.handleEvent(msgEv({ text: '台積電漲了嗎,還是跌了嗎' }));
+  assert(!(e.props.get('TRIGGERS') || '').includes('台積電'), 'comma question not saved as triggers');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
