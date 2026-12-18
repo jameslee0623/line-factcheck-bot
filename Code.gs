@@ -57,7 +57,7 @@
  *   DENY_0、DENY_1……；LISTS_UPDATED 是更新日期）。
  *
  * === 守望者（自己檢查自己） ===
- *   每 30 分鐘跑一次 watchdogCheck（排程不用手動建立，打開設定面板時
+ *   每 15 分鐘跑一次 watchdogCheck（每次 ping，30 分鐘測一次模型）（排程不用手動建立，打開設定面板時
  *   機器人自己建立）。只用備用模型 Lite 試一次（每天 500 次）；主要模型
  *   每天只有 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，
  *   連續失敗 2 次才 push 通知擁有者。Exa 不在檢查裡：測一次
@@ -89,7 +89,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.14';
+const SCRIPT_VERSION = '1.3.15';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -305,7 +305,7 @@ function setupPage() {
   var wdOn = watchdogExists();
   var moOn = triggerExists();
   if (wdOn && moOn) {
-    row('排程', 'ok', '守望者每 30 分鐘 · 每月檢查每月 1 號');
+    row('排程', 'ok', '守望者每 15 分鐘 ping、30 分鐘測模型 · 每月檢查每月 1 號');
   } else if (!wdOn && !moOn) {
     row('排程', 'bad', '守望者和每月檢查的排程都不見了——打開設定面板就會重建');
   } else if (!wdOn) {
@@ -1339,6 +1339,7 @@ function doPost(e) {
       }
     }
     const data = JSON.parse(body);
+    pingOnActivity();
     // 面板按鈕先處理：一批事件裡前面的慢查核（影片幾分鐘）會讓後面
     // 按鈕的 replyToken 過期，點了沒反應。按鈕處理很快，先做。
     const events = data.events || [];
@@ -2283,7 +2284,7 @@ function ensureMonthlyTrigger() {
 }
 
 // ---------- 守望者（自己檢查自己） ----------
-// 每 30 分鐘跑一次。只試備用模型 Lite（每天 500 次）；主要模型每天只有
+// 每 15 分鐘跑一次 ping，30 分鐘測一次模型。只試備用模型 Lite（每天 500 次）；主要模型每天只有
 // 20 次，留給使用者，檢查不碰它。備用模型連不上就算一次失敗，連續失敗
 // 2 次才 push 通知擁有者，避免一次短暫 503 就吵人。通知一天最多一則
 // （見 watchdogAlert），失敗計數在故障期間繼續累計、恢復才歸零。
@@ -2372,6 +2373,19 @@ function lineQuota() {
   }
 }
 
+// 有真訊息進來就是活著的證據：順便 ping 一次（10 分鐘最多一次），
+// 觸發器被 Google 跳過時，家人的訊息也能證明機器人還在。
+// 沒設 Gemini 金鑰時不 ping——不能查核就不假裝健康。
+function pingOnActivity() {
+  try {
+    if (!prop('HEALTHCHECKS_URL', '') || !prop('GEMINI_API_KEY', '')) return;
+    const cache = CacheService.getScriptCache();
+    if (cache.get('hc_activity_ping')) return;
+    cache.put('hc_activity_ping', '1', 600);
+    pingHealthchecks();
+  } catch (e) { /* ping 失敗不能擋訊息處理 */ }
+}
+
 // 先報平安：外面（Healthchecks）靠這個知道機器人還活著。沒設網址就跳過。
 function pingHealthchecks() {
   const url = prop('HEALTHCHECKS_URL', '');
@@ -2411,6 +2425,12 @@ function watchdogCheck() {
     return;
   }
   pingHealthchecks();
+  // 觸發器每 15 分鐘跑、每次都 ping（ping 不花額度）；測模型花 Lite
+  // 額度，30 分鐘測一次就好。ping 密一點，Google 跳過一次觸發器
+  // 也不會讓 Healthchecks 誤報停機。
+  const lastTest = Date.parse(prop('WATCHDOG_LAST_TEST', '')) || 0;
+  if (Date.now() - lastTest < 25 * 60000) return;
+  setProp('WATCHDOG_LAST_TEST', new Date().toISOString());
   if (verifyModel(s.fallback, key)) {
     setProp('WATCHDOG_FAILS', '0');
     setProp('WATCHDOG_ALERTED_AT', '');
@@ -2432,9 +2452,9 @@ function setupWatchdog() {
   triggers.forEach(function (tr) {
     if (tr.getHandlerFunction() === 'watchdogCheck') ScriptApp.deleteTrigger(tr);
   });
-  ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(30).create();
-  setProp('WATCHDOG_INTERVAL', '30');
-  console.log('守望者已排程：每 30 分鐘檢查一次');
+  ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(15).create();
+  setProp('WATCHDOG_INTERVAL', '15');
+  console.log('守望者已排程：每 15 分鐘 ping、30 分鐘測一次模型');
 }
 
 // 設定面板打開時檢查排程：不存在就建立，面板最下面會顯示有沒有排程。
@@ -2442,16 +2462,17 @@ function watchdogExists() {
   return clockTriggerExists('watchdogCheck');
 }
 
-const WATCHDOG_INTERVAL_MIN = 30;
+const WATCHDOG_INTERVAL_MIN = 15;
 function ensureWatchdogTrigger() {
   try {
     // 舊版建的是 15 分鐘觸發器，觸發器物件看不到間隔：用標記屬性記
     // 我們建的是幾分鐘，不一樣就刪掉重建一次（打開面板時發生）。
     if (watchdogExists() && prop('WATCHDOG_INTERVAL', '') === String(WATCHDOG_INTERVAL_MIN)) return true;
+    // 先建新的、再刪舊的：建失敗時舊的還在，不會變成完全沒有守望者。
+    const created = ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(WATCHDOG_INTERVAL_MIN).create();
     ScriptApp.getProjectTriggers().forEach(function (tr) {
-      if (tr.getHandlerFunction() === 'watchdogCheck') ScriptApp.deleteTrigger(tr);
+      if (tr.getHandlerFunction() === 'watchdogCheck' && tr !== created) ScriptApp.deleteTrigger(tr);
     });
-    ScriptApp.newTrigger('watchdogCheck').timeBased().everyMinutes(WATCHDOG_INTERVAL_MIN).create();
     setProp('WATCHDOG_INTERVAL', String(WATCHDOG_INTERVAL_MIN));
     console.log('守望者已排程：每 ' + WATCHDOG_INTERVAL_MIN + ' 分鐘檢查一次');
     return true;

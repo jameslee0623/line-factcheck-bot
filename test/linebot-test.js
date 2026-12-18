@@ -400,11 +400,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.14', () => {
+t('14. doPost logs Bot version 1.3.15', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: {} });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.14') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.15') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -962,13 +962,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.14') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.15') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 500;
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.14') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.15') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1755,13 +1755,14 @@ t('121. watchdog: both models fail twice, push sent to owner once', () => {
   e.state.gemini = () => e.resp(500, 'err');
   e.sb.watchdogCheck();
   eq(e.pushes.length, 0, 'no push on first failure');
+  e.props.delete('WATCHDOG_LAST_TEST'); // 模擬 30 分鐘後下一次測模型
   e.sb.watchdogCheck();
   eq(e.pushes.length, 1, 'one push on second failure');
   eq(e.pushes[0].to, 'Uowner', 'push goes to owner');
   assert(e.pushes[0].messages[0].text.indexOf('備用模型') !== -1, 'alert text: ' + e.pushes[0].messages[0].text);
   // 持續故障不能每 30 分鐘推一則燒額度：同一天只推一則，失敗次數繼續累計
-  e.sb.watchdogCheck();
-  e.sb.watchdogCheck();
+  e.props.delete('WATCHDOG_LAST_TEST'); e.sb.watchdogCheck();
+  e.props.delete('WATCHDOG_LAST_TEST'); e.sb.watchdogCheck();
   eq(e.pushes.length, 1, 'no repeat push within 24h');
   eq(e.props.get('WATCHDOG_FAILS'), '4', 'fails keep counting during outage');
 });
@@ -1771,6 +1772,7 @@ t('122. watchdog: both fail but no owner, no push and no crash', () => {
   e.props.set('GEMINI_API_KEY', 'test-key');
   e.state.gemini = () => e.resp(500, 'err');
   e.sb.watchdogCheck();
+  e.props.delete('WATCHDOG_LAST_TEST');
   e.sb.watchdogCheck();
   eq(e.pushes.length, 0, 'no push without owner');
   eq(e.props.get('WATCHDOG_FAILS'), '2', 'fails still counted');
@@ -4216,15 +4218,35 @@ t('322. everything: truncateForLine keeps source list whole', () => {
   assert(out.indexOf('https://a.example [1]') !== -1, 'source intact');
 });
 
-t('323. watchdog interval 30: old trigger replaced once via marker', () => {
+t('323. watchdog interval 15: old trigger replaced once via marker', () => {
   const e = fresh();
-  e.triggers.push({ getHandlerFunction: () => 'watchdogCheck', minutes: 15 });
+  e.triggers.push({ getHandlerFunction: () => 'watchdogCheck', minutes: 30 });
   e.sb.ensureWatchdogTrigger();
   const wd = e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck');
   eq(wd.length, 1, 'one watchdog trigger');
-  eq(wd[0].minutes, 30, 'rebuilt at 30 minutes');
+  eq(wd[0].minutes, 15, 'rebuilt at 15 minutes');
   e.sb.ensureWatchdogTrigger();
   eq(e.triggers.filter(tr => tr.getHandlerFunction() === 'watchdogCheck').length, 1, 'no rebuild when marker matches');
+});
+
+t('324. watchdog: ping every run, model test spaced 25 min', () => {
+  const e = fresh();
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.sb.watchdogCheck();
+  e.sb.watchdogCheck();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 2, 'pinged both runs');
+  eq(geminiCalls(e).length, 1, 'model tested once');
+});
+
+t('325. activity ping: throttled, needs key', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'test-key');
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.sb.pingOnActivity();
+  e.sb.pingOnActivity();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'throttled to once');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
