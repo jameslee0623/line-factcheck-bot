@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.21';
+const SCRIPT_VERSION = '1.3.22';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -163,7 +163,7 @@ function numProp(name, dflt) {
 }
 
 function splitList(s) {
-  return (s || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+  return (s || '').split(/[,，、\s]+/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
 }
 
 function jsonProp(name, dflt) {
@@ -445,7 +445,7 @@ function setupPage() {
   if (!ownerRaw) {
     row('擁有者', 'warn', '未設定（第一次在 1:1 傳送「設定」的人會成為擁有者）');
   } else if (!ownerRaw.trim()) {
-    row('擁有者', 'bad', 'OWNER_USER_ID 只有空白——設定面板誰都進不去，請刪掉這個屬性重新認領');
+    row('擁有者', 'warn', 'OWNER_USER_ID 只有空白——等於還沒認領，下一個在 1:1 傳「設定」的人會成為擁有者');
   } else if (ownerRaw !== ownerRaw.trim()) {
     row('擁有者', 'warn', 'OWNER_USER_ID 前後有空白，機器人會自動忽略空白；建議清掉');
   } else {
@@ -1103,12 +1103,12 @@ function linkEnrichment(url, s, messageText) {
   // 不算——講登入詐騙的短新聞會同時有登入和 facebook，不能誤殺。
   const pageHost = hostOf(url);
   const socialHost = hostMatches(pageHost, 'facebook.com') || hostMatches(pageHost, 'instagram.com');
-  if (page && page.length < 800 && /(log ?in|sign ?in|登入)/i.test(page) &&
+  if (page && page.length < 400 && /(log ?in|sign ?in|登入)/i.test(page) &&
       /(create (an )?account|sign ?up|註冊|忘記密碼|forgot (your )?password)/i.test(page) &&
       (socialHost || /(password|密碼|email|電子郵件|帳號)/i.test(page))) page = '';
   // 機器人驗證/同意牆（Cloudflare、cookie 同意、付費牆）回 200 也不是文章。
   // 只看開頭：文章中段提到這些詞是內容，不是牆。
-  if (page && page.length < 2000 &&
+  if (page && page.length < 800 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
@@ -1181,8 +1181,8 @@ function isChinaTopic(text) {
   // 先拿掉台灣本地同名詞：香港腳、中國信託、中國醫藥大學、上海商銀、
   // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
   const t = String(text || '')
-    .replace(/香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|中美洲/g, '');
-  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|廣州|广州|杭州|成都|重慶|重庆|南京|天津|西安|抖音|微信|支付寶|支付宝|小紅書|小红书|百度|騰訊|腾讯|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军|\bChina\b|\bBeijing\b|\bShanghai\b|\bHong Kong\b|\bTaiwan Strait\b/i.test(t);
+    .replace(/香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|中國功夫|中國時報|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|大陸漂移|中美洲|重慶小麵|澳門蛋撻|China Airlines/gi, '');
+  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|廣州|广州|杭州|成都|重慶|重庆|南京|天津|西安|抖音|微信|支付寶|支付宝|小紅書|小红书|百度|騰訊|腾讯|廈門|廣東|微博|共軍|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军|\bChina\b|\bBeijing\b|\bShanghai\b|\bHong Kong\b|\bTaiwan Strait\b/i.test(t);
 }
 function isBlockedSource(url) {
   const host = hostOf(url);
@@ -1603,7 +1603,7 @@ function cleanUrl(rawUrl) {
     if (cjk !== -1 && pathPart.slice(cjk).indexOf('/') === -1) {
       const before = pathPart.charAt(cjk - 1);
       const tail = pathPart.slice(cjk);
-      if (/[a-z0-9]/i.test(before) && before !== '/') url = url.slice(0, cjk);
+      if ((/[a-z0-9]/i.test(before) || /[。，；、！？]/.test(before)) && before !== '/') url = url.slice(0, /[。，；、！？]/.test(before) ? cjk - 1 : cjk);
       else if (tail.length > 20 && /[。！？嗎呢吧啊喔]/.test(tail)) url = url.slice(0, cjk); // 長中文 slug 是文章標題，不要切成首頁；帶句尾詞的才是黏的句子
     }
   }
@@ -1730,6 +1730,18 @@ function rememberMessage(chatId, msg, senderName, s) {
   // 讀-改-寫在鎖裡：群組同時兩則訊息不能互相蓋掉記住的內容。
   withLock(function () { rememberMessageInner(chatId, msg, senderName, s); }, true); // 拿不到鎖就跳過：蓋掉舊清單比少記一則更糟
 }
+function forgetMessage(chatId, messageId) {
+  withLock(function () {
+    try {
+      const cache = CacheService.getScriptCache();
+      const key = recentKey(chatId);
+      let list = [];
+      try { list = JSON.parse(cache.get(key) || '[]'); } catch (e) { list = []; }
+      list = list.filter(function (m) { return m.id !== messageId; });
+      cache.put(key, JSON.stringify(list), 21600);
+    } catch (e) {}
+  }, true);
+}
 function rememberMessageInner(chatId, msg, senderName, s) {
   try {
     const cache = CacheService.getScriptCache();
@@ -1809,6 +1821,16 @@ function handleEvent(ev) {
 }
 
 function handleEventInner(ev) {
+  if (ev && ev.type === 'unsend') {
+    // 收回的訊息不能再被引用查核：從記住清單拿掉。
+    try {
+      const src0 = ev.source || {};
+      const chat0 = src0.groupId || src0.roomId || src0.userId || '';
+      const mid = ev.unsend && ev.unsend.messageId;
+      if (chat0 && mid) forgetMessage(chat0, mid);
+    } catch (e) {}
+    return;
+  }
   if (!ev || !ev.replyToken) return;
   const token = ev.replyToken;
 
@@ -2686,7 +2708,7 @@ function monthlyModelCheck() {
       // 不能挑到備用模型那個：主要=備用時守望者會拿 20 次/天的主要模型
       // 每 30 分鐘測一次，上午就燒光。驗證最多試 3 個，免得每月檢查
       // 跟名單下載一起超過 6 分鐘執行上限。
-      const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback; }).slice(0, 6);
+      const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
@@ -2708,7 +2730,7 @@ function monthlyModelCheck() {
 
     if (names.indexOf(s.fallback) === -1 || s.fallback === propTrim('GEMINI_MODEL', s.model) || s.fallback.toLowerCase().indexOf('lite') === -1) {
       const currentPrimary = propTrim('GEMINI_MODEL', s.model);
-      const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary; }).slice(0, 6);
+      const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
@@ -3062,8 +3084,8 @@ function stripModelSources(text) {
   // 後面是正文（參考資料：疾管署指出…）就不是清單，後面接編號
   // 理由也不能切——切了整段答案會消失。
   const t = text || '';
-  const re = /(^|\n|。)[#>*\s\-•📚🔗【\[]*(資料來源|參考資料來源|參考資料|參考來源|參考文獻|來源)(如下)?\s*[】\]]?\s*\*{0,2}\s*([：:]|(?=\n))/g;
-  const listLine = /^\s*(-|•|\*|>|\d+[.、)]|[０-９]+[.、)]|\(\d+\)|（\d+）|\[\d+\]|https?:\/\/)/;
+  const re = /(^|\n|。|！|？)[#>*\s\-•📚🔗【\[]*(資料來源清單|資料來源|參考資料來源|參考資料|參考來源|參考文獻|引用來源|參考連結|出處|來源|Sources?|References?)(如下)?\s*[】\]]?\s*\*{0,2}\s*([：:]|(?=\n))/gi;
+  const listLine = /^\s*(-|•|\*|>|\+|🔗|[①-⑳]|[一二三四五六七八九十]+、|\d+[.、)]|[０-９]+[.、)]|\(\d+\)|（\d+）|\[\d+\]|https?:\/\/)/;
   let m;
   while ((m = re.exec(t)) !== null) {
     const tail = t.slice(m.index + m[0].length);
@@ -3081,9 +3103,19 @@ function stripModelSources(text) {
     if (!isList) continue;
     const listHead = lines.slice(0, 5).join('\n');
     if (!/https?:\/\/|\[\d+\]|[a-z0-9-]+\.[a-z]{2,}/i.test(listHead)) continue;
-    let body = (t.slice(0, m.index) + (m[1] === '。' ? '。' : '')).trim();
+    let body = (t.slice(0, m.index) + (/[。！？]/.test(m[1]) ? m[1] : '')).trim();
+    const kept = [];
+    let inList = true;
+    lines.forEach(function (ln, li) {
+      if (li === 0) return;
+      if (inList && (!ln.trim() || listLine.test(ln) || /https?:\/\//.test(ln))) return;
+      inList = false;
+      kept.push(ln);
+    });
+    const after = kept.join('\n').trim();
+    if (after) body = (body ? body + '\n' : '') + after;
     const note = tail.match(/（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）/g);
-    if (note) body = (body ? body + '\n' : '') + note.join('\n');
+    if (note && body.indexOf(note[0]) === -1) body = (body ? body + '\n' : '') + note.join('\n');
     return body;
   }
   return text;
@@ -3091,7 +3123,7 @@ function stripModelSources(text) {
 function formatSourceList(items) {
   return items.map(function (it, i) {
     // 標題限長、壓一行：超長 SEO 標題會讓來源清單爆掉被截斷切一半。
-    const t = safeSlice((it.title || '').replace(/\s+/g, ' ').trim(), 60);
+    const t = safeSlice((it.title || '').replace(/https?:\/\/\S+/g, '').replace(/\[\d+\]/g, '').replace(/\s+/g, ' ').trim(), 60);
     return '- ' + (isBlockedSource(it.url) ? '【中國官媒／.cn】' : '') + (t ? t + '：' : '') + it.url + ' [' + (i + 1) + ']';
   }).join('\n');
 }
