@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.28', () => {
+t('14. doPost logs Bot version 1.3.29', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.28') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.29') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.28') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.29') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.28') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.29') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4505,6 +4505,12 @@ t('352. round12: sameLink query, china simplified exclusion', () => {
   eq(e.sb.sameLink('https://a.com/p?id=1&utm_source=x', 'https://a.com/p?id=1'), true, 'tracking ignored');
   eq(e.sb.isChinaTopic('中国信托金控宣布股利'), false, 'simplified exclusion');
   eq(e.sb.isChinaTopic('中国宣布新政策'), true, 'china topic');
+});
+
+t('353. round13: firstReadableUrl skips video, fullwidth colon', () => {
+  const e = fresh();
+  eq(e.sb.firstReadableUrl('看 https://www.tiktok.com/@a/video/1 和 https://example.com/news'), 'https://example.com/news', 'article after tiktok');
+  eq(e.sb.firstReadableUrl('https：//example.com/news'), 'https://example.com/news', 'fullwidth colon');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

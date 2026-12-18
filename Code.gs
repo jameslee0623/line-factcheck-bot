@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.28';
+const SCRIPT_VERSION = '1.3.29';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -263,13 +263,13 @@ function setupLineData(lineToken, ownUrl) {
   const out = { code: 0, botName: '', whCode: 0, endpointPath: '', active: true, tokenMatch: false, hasEndpoint: false };
   try {
     const info = UrlFetchApp.fetch(LINE_API_BASE + 'info', { timeoutSeconds: 15,
-      method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
+      method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true, timeoutSeconds: 30
     });
     out.code = info.getResponseCode();
     if (out.code === 200) {
       try { out.botName = JSON.parse(info.getContentText()).displayName || ''; } catch (e) {}
       const wh = UrlFetchApp.fetch(LINE_API_BASE + 'channel/webhook/endpoint', { timeoutSeconds: 15,
-        method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true
+        method: 'get', headers: { Authorization: 'Bearer ' + lineToken }, muteHttpExceptions: true, timeoutSeconds: 30
       });
       out.whCode = wh.getResponseCode();
       if (out.whCode === 200) {
@@ -578,7 +578,7 @@ function savePanelState(ownerId, st) {
 }
 
 function clearPanelState(ownerId) {
-  savePanelState(ownerId, {});
+  if (prop('PANEL_' + ownerId, '')) savePanelState(ownerId, {});
 }
 
 function isPanelTrigger(text) {
@@ -610,6 +610,8 @@ function readChunkedJson(base) {
     let text = '';
     for (let i = 0; i < (meta.count || 0); i++) text += prop(base + '_' + meta.gen + '_' + i, '');
     try { const o = JSON.parse(text); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (e) {}
+    const meta2 = jsonProp(base + '_META', null); // 並行翻槽刪舊片：重讀一次
+    if (meta2 && meta2.gen && meta2.gen !== meta.gen) return readChunkedJson(base);
     return {};
   }
   const n = parseInt(prop(base + '_CHUNKS', '0'), 10) || 0;
@@ -641,8 +643,9 @@ function writeChunkedJson(base, obj) {
   const bytes = (function () { try { return Utilities.newBlob(json).getBytes().length; } catch (e) { return json.length * 3; } })();
   const props = PropertiesService.getScriptProperties();
   if (bytes < 8000) {
+    try { props.deleteProperty(base + '_CHUNKS'); } catch (e) {}
+    setProp(base, json); // 先寫新值再刪 META：中途失敗讀到舊名單，不會變全部開啟
     try { props.deleteProperty(base + '_META'); } catch (e) {}
-    setProp(base, json);
     // 小名單寫回單格後清掉分片，避免讀到舊分片
     try { Object.keys(props.getProperties()).forEach(function (k) {
       if (k.indexOf(base + '_') === 0) { try { props.deleteProperty(k); } catch (e) {} }
@@ -697,7 +700,9 @@ function learnGroupAndMember(src) {
   // 就刷新計時，舊成員和群組的名字永遠不會更新。
   const stale = function (key) { return !learnedAt[key] || Date.now() - learnedAt[key] > 30 * 86400000; };
   function markLearned(key) {
-    // 鎖裡重讀合併：並行學習不能用舊快照蓋掉別人的時間戳。
+    withLock(function () { markLearnedInner(key); }, false);
+  }
+  function markLearnedInner(key) {
     const fresh = readChunkedJson('LEARNED_AT');
     Object.keys(fresh).forEach(function (k) { if (!learnedAt[k] || fresh[k] > learnedAt[k]) learnedAt[k] = fresh[k]; });
     learnedAt[key] = Date.now();
@@ -908,6 +913,7 @@ function stripTags(html) {
   }
   return out;
 }
+let LINK_DEADLINE = 0;
 function fetchLinkText(url) {
   try {
     // 使用者給的任意網址：擋掉本機/內網/雲端 metadata 主機和帶帳密的網址，
@@ -937,7 +943,7 @@ function fetchLinkText(url) {
         return '';
       }
       res = UrlFetchApp.fetch(current, {
-        muteHttpExceptions: true, followRedirects: false, timeoutSeconds: 30,
+        muteHttpExceptions: true, followRedirects: false, timeoutSeconds: LINK_DEADLINE ? Math.max(1, Math.min(30, Math.ceil((LINK_DEADLINE - Date.now()) / 1000))) : 30,
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LINEFactCheckBot/1.0)', 'Accept-Language': 'zh-TW,zh;q=0.9' }
       });
       const code = res.getResponseCode();
@@ -1115,7 +1121,14 @@ function fetchYouTubeTranscript(url) {
     const capJson = JSON.parse(cap.getContentText());
     const parts = [];
     (capJson.events || []).forEach(function (ev) {
-      const segs = (ev.segs || []).map(function (seg) { return (seg.utf8 || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"); }).join('');
+      const segs = (ev.segs || []).map(function (seg) {
+        return (seg.utf8 || '').replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, function (m, b) {
+          if (b === 'amp') return '&'; if (b === 'lt') return '<'; if (b === 'gt') return '>';
+          if (b === 'quot') return '"'; if (b === 'apos') return "'";
+          const n = b[1] === 'x' ? parseInt(b.slice(2), 16) : parseInt(b.slice(1), 10);
+          return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+        });
+      }).join('');
       if (segs) parts.push(segs);
     });
     // 字幕跟文章內文一樣設上限：幾小時的影片字幕幾十萬字，整份送去濃縮
@@ -1210,7 +1223,7 @@ function linkEnrichment(url, s, messageText) {
     // 開關關掉也要跟模型講，不然它只看網址就猜文章內容。
     return { extra: '\n\n（連結內文抓取已關閉：沒有文章內容，請不要猜文章寫了什麼，只能根據搜尋結果和上面打的文字判斷。）', searchText: '' };
   }
-  if (hostMatches(hostOf(url), 'youtube.com') || hostMatches(hostOf(url), 'youtu.be')) {
+  if (hostMatches(hostOf(url), 'youtube.com') || hostMatches(hostOf(url), 'youtu.be') || hostMatches(hostOf(url), 'youtube-nocookie.com')) {
     return { extra: '\n\n（這是 YouTube 頁面，不是影片，讀不到內容，請不要猜。）', searchText: '' };
   }
   let page = fetchLinkText(url);
@@ -1221,12 +1234,12 @@ function linkEnrichment(url, s, messageText) {
   // 不算——講登入詐騙的短新聞會同時有登入和 facebook，不能誤殺。
   const pageHost = hostOf(url);
   const socialHost = hostMatches(pageHost, 'facebook.com') || hostMatches(pageHost, 'instagram.com');
-  if (page && page.length < 2000 && /(log ?in|sign ?in|登入)/i.test(page) &&
+  if (page && page.length < 1200 && /(log ?in|sign ?in|登入)/i.test(page) &&
       /(create (an )?account|sign ?up|註冊|忘記密碼|forgot (your )?password)/i.test(page) &&
       (socialHost || /(password|密碼|email|電子郵件|帳號)/i.test(page))) page = '';
   // 機器人驗證/同意牆（Cloudflare、cookie 同意、付費牆）回 200 也不是文章。
   // 只看開頭：文章中段提到這些詞是內容，不是牆。
-  if (page && page.length < 3000 &&
+  if (page && page.length < 1500 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
@@ -1540,11 +1553,11 @@ function writeDenylist(domains, cred1n, ubn, farmn) {
   // META.gen 指向新槽。中途被打斷，讀的還是舊槽完整名單，不會新舊混合。
   // 名單太大（兩槽會超過屬性總量）才退回原地覆寫。
   const oldChars = oldMeta.chars || 0;
-  if (oldMeta.gen && oldChars + joined.length > 420000 && joined.length > 200000) {
-    console.log('可信度名單太大（新 ' + joined.length + ' + 舊 ' + oldChars + '），寫入會超過屬性總量，保留舊名單');
+  if (oldChars + joined.length > 460000) {
+    console.log('可信度名單太大（新 ' + joined.length + ' + 舊 ' + oldChars + '），雙槽寫入會超過屬性總量，保留舊名單');
     return false;
   }
-  const useSlot = joined.length <= 200000 && oldChars + joined.length <= 420000;
+  const useSlot = true; // 永遠雙槽：原地覆寫會讓讀者看到新舊混合
   const newGen = useSlot ? (oldMeta.gen === 'A' ? 'B' : 'A') : '';
   const prefix = useSlot ? 'DENY_' + newGen + '_' : 'DENY_';
   let metaFlipped = false;
@@ -1671,7 +1684,7 @@ function exaSearch(query, s) {
       contentType: 'application/json',
       headers: { 'x-api-key': key },
       payload: JSON.stringify({ query: safeSlice(query, max), type: 'auto', numResults: Math.min(20, Math.max(SEARCH_MAX_RESULTS, ((s && s.maxSources) || 8) * 2)), userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
-      muteHttpExceptions: true, timeoutSeconds: 30
+      muteHttpExceptions: true, timeoutSeconds: GEMINI_DEADLINE ? Math.max(1, Math.min(30, Math.ceil((GEMINI_DEADLINE - Date.now()) / 1000) - 75)) : 30
     });
     if (res.getResponseCode() !== 200) {
       console.log('Exa 搜尋失敗: ' + res.getResponseCode());
@@ -1690,13 +1703,13 @@ function exaSearch(query, s) {
     rawResults.forEach(function (r) {
       if (!r || typeof r !== 'object' || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) return;
       // 網址含空白/換行可以偽造編號來源行：直接丟掉這筆。太長也丟。
-      if (/\s/.test(r.url) || r.url.length > 1000 || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(hostOf(r.url))) return;
+      if (/\s/.test(r.url) || r.url.length > 1000 || /^https?:\/\/[^/]*@/i.test(r.url) || !/^[a-z0-9\u00a0-\uffff.-]+\.[a-z0-9\u00a0-\uffff-]{2,}$/i.test(hostOf(r.url))) return;
       // 同一篇文章的 www/追蹤參數/AMP 版本只算一則；但 ?id= 不同是不同文章，
       // 查詢參數要算進去（拿掉追蹤參數）。
       let query = '';
       const qm = r.url.match(/\?([^#]*)/); const frag = (r.url.match(/#(.+)$/) || [])[1] || '';
       if (qm) query = qm[1].split('&').filter(function (kv) { return !/^(utm_|fbclid|gclid|ref=|output=1$|amp(=|&|$))/i.test(kv); }).sort().join('&');
-      const dedupeKey = hostOf(r.url).replace(/^(m|amp|mobile)\./, '') + ((r.url.match(/^https?:\/\/[^/?#:]+(:\d+)/i) || [])[1] || '') + urlPath(r.url).replace(/\/(amp|amp\.html?)$/i, '').replace(/^\/amp\//i, '/').replace(/\/$/, '') + '?' + query + '#' + frag;
+      const dedupeKey = hostOf(r.url).replace(/^(m|amp|mobile)\./, '') + ((r.url.match(/^https?:\/\/[^/?#:]+(:\d+)/i) || [])[1] || '') + urlPath(r.url).replace(/\/(amp|amp\.html?)$/i, '').replace(/^\/amp\//i, '/').replace(/\/$/, '') + '?' + query;
       const highlights = (Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '')).trim();
       const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/【[^】]*來源】/g, '').replace(/\s+/g, ' ').trim(), 500); // highlights 是跟問題相關的摘錄，優先於文章開頭
@@ -1756,14 +1769,19 @@ function sameLink(a, b) {
   };
   return hostOf(a) === hostOf(b) && urlPath(a).replace(/\/$/, '') === urlPath(b).replace(/\/$/, '') && q(a) === q(b);
 }
+function firstReadableUrl(text) {
+  const all = String(text || '').replace(/https：\/\//gi, 'https://').match(/https?:\/\/[^\s]+/gi) || [];
+  for (let i = 0; i < all.length; i++) { const u = cleanUrl(all[i]); if (u && (!isVideoUrl(u) || isYouTubeUrl(u))) return u; }
+  return firstUrl(text);
+}
 function userLinkEnrichment(userWords, excludeUrl, s) {
-  const userUrl = firstUrl(userWords);
+  const userUrl = firstReadableUrl(userWords);
   if (!userUrl || sameLink(userUrl, excludeUrl)) return { extra: '', searchText: '' };
   const le = linkEnrichment(userUrl, s, userWords);
   let extra = le.extra || '';
   if (le.failed) extra += '\n\n（使用者附的 YouTube 連結讀不到標題和字幕，請不要猜影片內容。）';
   const rest = removeUrl(userWords, userUrl);
-  if (firstUrl(rest)) extra += '\n\n（使用者訊息裡有第二個連結，機器人只讀了第一個，請不要猜第二個連結的內容。）';
+  if (firstUrl(rest)) extra += '\n\n（使用者訊息裡有第二個連結，機器人只讀了其中一個連結，請不要猜其他連結的內容。）';
   return { extra: extra, searchText: le.searchText || '' };
 }
 function cleanUrl(rawUrl) {
@@ -1885,6 +1903,7 @@ function doPost(e) {
       console.log('webhook token 不符，拒絕');
       return textOut('forbidden');
     }
+    LINK_DEADLINE = Date.now() + 120000;
     const data = JSON.parse(body);
     pingOnActivity();
     // 面板按鈕先處理：一批事件裡前面的慢查核（影片幾分鐘）會讓後面
@@ -1900,10 +1919,13 @@ function doPost(e) {
       // 不能讓群組 replyToken 等幾分鐘。
       if (ev.type !== 'message' || !ev.message || ev.message.type !== 'text') return false;
       const t = (ev.message.text || '').trim();
-      return isPanelTrigger(t) || t === '取消' || t === '群組' || t === '提示詞' || /^字數\s+\d+$/.test(t) || !!panelState(ownerId0).step;
+      const step = panelState(ownerId0).step;
+      if (step && (startsWithTrigger(t, settings().triggers) || /[？?]$/.test(t) || firstUrl(t))) return false; // 會被當查核，不跳隊
+      return isPanelTrigger(t) || (t === '取消' && step) || t === '群組' || t === '提示詞' || /^字數\s+\d+$/.test(t) || !!step;
     };
-    events.filter(function (ev) { return ev.type === 'postback' || isOwnerDm(ev); }).forEach(handleEvent);
-    events.filter(function (ev) { return ev.type !== 'postback' && !isOwnerDm(ev); }).forEach(handleEvent);
+    const priority = events.map(function (ev) { return ev.type === 'postback' || isOwnerDm(ev); });
+    events.forEach(function (ev, i) { if (priority[i]) handleEvent(ev); });
+    events.forEach(function (ev, i) { if (!priority[i]) handleEvent(ev); });
   } catch (err) {
     console.log('doPost 錯誤: ' + err);
   }
@@ -2001,8 +2023,8 @@ function findRecentMessage(chatId, messageId, s) {
 // （LINE 重送導致的 replyToken 重複會被 replyLine 拒絕，那是無害的。）
 function handleEvent(ev) {
   try {
-    handleEventInner(ev);
-    if (ev && ev.replyToken) markEventDone(ev.replyToken); // 沉默事件也算處理完，重送不要重跑
+    const dupSkip = handleEventInner(ev);
+    if (ev && ev.replyToken && dupSkip !== 'duplicate') markEventDone(ev.replyToken); // 沉默事件也算處理完；並行重送不改 done
   } catch (e) {
     console.log('handleEvent 失敗: ' + e);
     try {
@@ -2053,7 +2075,7 @@ function handleEventInner(ev) {
     cache.put(evtKey, 'processing:' + Date.now(), 600);
     return false;
   }, true);
-  if (duplicate === true) return;
+  if (duplicate === true) return 'duplicate';
   if (duplicate === undefined) {
     // 拿不到鎖：可能是別的長作業佔著（名單寫入/排程重建），不是重送。
     // 跳過的話訊息就永久消失（doPost 回 OK，LINE 不會重送）；
@@ -2152,7 +2174,7 @@ function handleEventInner(ev) {
       }
       // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜。
       // 拒絕要放在查詢中提示前面：拒絕是馬上能回的，不用先推一則「查詢中」。
-      const qUrl = firstUrl(target.text);
+      const qUrl = firstReadableUrl(target.text);
       const qWords = stripTrigger(text, s.triggers).replace(/^(查核|查詢)(這個|一下|這則|這篇)?\s*/, '').trim();
       if (qUrl && isVideoUrl(qUrl) && !isYouTubeUrl(qUrl) && removeUrl(target.text, qUrl).trim() === '' && !qWords) {
         replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
@@ -2193,7 +2215,7 @@ function handleEventInner(ev) {
       let q = target.sender ? '以下是' + target.sender + '說的話，請查核：\n' + target.text
         : '以下是被回覆的訊息，請查核：\n' + target.text;
       if (userWords) q = q + '\n\n使用者問：' + userWords;
-      const qLe = linkEnrichment(firstUrl(target.text), s, target.text);
+      const qLe = linkEnrichment(firstReadableUrl(target.text), s, target.text);
       if (qLe.failed && !userWords) {
         replyOrPush(token, '這支 YouTube 影片讀不到標題和字幕，請檢查連結是否正確，或晚點再試一次。', s, isGroup ? groupId : src.userId);
         return;
@@ -2202,7 +2224,7 @@ function handleEventInner(ev) {
       if (qLe.extra) q = q + qLe.extra;
       const qFirst = firstUrl(target.text);
       if (qFirst && firstUrl(removeUrl(target.text, qFirst))) {
-        q = q + '\n\n（訊息裡有第二個連結，機器人只讀了第一個，請不要猜第二個連結的內容。）';
+        q = q + '\n\n（訊息裡有第二個連結，機器人只讀了其中一個連結，請不要猜其他連結的內容。）';
       }
       // 使用者回覆時附的連結也要讀（證據連結），不能只當裸網址丟給模型猜。
       const uLe = userLinkEnrichment(userWords, qFirst, s);
@@ -2229,11 +2251,7 @@ function handleEventInner(ev) {
     // 連結：YouTube 抓字幕稿，其他一般連結抓內文，其他影片連結不抓
     let q = question;
     let searchText = question;
-    let linkUrl = firstUrl(q);
-    if (linkUrl && isVideoUrl(linkUrl) && !isYouTubeUrl(linkUrl)) {
-      const all = q.match(/https?:\/\/[^\s]+/gi) || [];
-      for (let i = 0; i < all.length; i++) { const u = cleanUrl(all[i]); if (u && !isVideoUrl(u)) { linkUrl = u; break; } }
-    }
+    const linkUrl = firstReadableUrl(q);
     // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜
     if (linkUrl && isVideoUrl(linkUrl) && !isYouTubeUrl(linkUrl) && removeUrl(question, linkUrl).trim() === '') {
       replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
@@ -2254,7 +2272,7 @@ function handleEventInner(ev) {
     // 只讀第一個連結：有第二個連結要明講，不然模型會猜第二篇的內容。
     if (linkUrl) {
       const rest = removeUrl(question, linkUrl);
-      if (firstUrl(rest)) q = q + '\n\n（訊息裡有第二個連結，機器人只讀了第一個，請不要猜第二個連結的內容。）';
+      if (firstUrl(rest)) q = q + '\n\n（訊息裡有第二個連結，機器人只讀了其中一個連結，請不要猜其他連結的內容。）';
     }
 
     // 連結讀完後還要等 Gemini 回答，把 1:1 讀取動畫再叫一次免得消失。
@@ -2365,7 +2383,7 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   // 一個 Facebook 影片連結就能讓整段長謠言不查。
   if (text.length >= s.autoMinChars) return true;
   // 短訊息：有連結才查；影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
-  const urls = text.match(/https?:\/\/[^\s]+/gi) || [];
+  const urls = text.replace(/https：\/\//gi, 'https://').match(/https?:\/\/[^\s]+/gi) || [];
   for (let i = 0; i < urls.length; i++) {
     const u = cleanUrl(urls[i]);
     if (u && (!isVideoUrl(u) || isYouTubeUrl(u))) return true;
@@ -2949,26 +2967,28 @@ function pendingNotices() {
   try {
     const p = JSON.parse(raw);
     if (Array.isArray(p)) return p.filter(function (n) { return n && n.text; });
-    if (typeof p === 'string' && p) return [{ ts: Date.now(), text: p }];
+    if (typeof p === 'string' && p) return [{ ts: 1, text: p }];
     return [];
-  } catch (e) { return [{ ts: Date.now(), text: raw }]; } // 舊版純文字格式
+  } catch (e) { return [{ ts: 1, text: raw }]; } // 舊版純文字格式
 }
 function monthlyPush(ownerId, message) {
   if (ownerId && pushLine(ownerId, message)) return;
-  const list = pendingNotices();
-  list.push({ ts: Date.now(), text: message.slice(0, 900) });
-  safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(list.slice(-5)));
+  withLock(function () {
+    const list = pendingNotices();
+    list.push({ ts: Date.now(), text: message.slice(0, 900) });
+    safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(list.slice(-5)));
+  }, false);
 }
 function drainPendingNotices(ownerId) {
   if (!ownerId) return;
   let pending = pendingNotices().filter(function (n) { return Date.now() - (n.ts || 0) < 7 * 86400000 && (n.ts || 0) <= Date.now(); });
-  if (!pending.length) return;
+  if (!pending.length) { if (prop('MONTHLY_NOTICE_PENDING', '')) safeSetProp('MONTHLY_NOTICE_PENDING', '[]'); return; }
   const failed = [];
   pending.forEach(function (n) { if (!pushLine(ownerId, n.text)) failed.push(n); });
   // 推完才寫回失敗的 + 期間新進來的，鎖裡合併避免蓋掉
   withLock(function () {
     const cur = pendingNotices().filter(function (n) {
-      return pending.every(function (p) { return p.ts !== n.ts || p.text !== n.text; });
+      return Date.now() - (n.ts || 0) < 7 * 86400000 && pending.every(function (p) { return p.ts !== n.ts || p.text !== n.text; });
     });
     safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(cur.concat(failed).slice(-5)));
   }, false);
@@ -2984,7 +3004,7 @@ function monthlyModelCheck() {
     // 在清單裡不代表能用：limit:0 封鎖、型號專屬 404/403 都會默默降級。
     // 每月實際打一次確認；只有永久性失敗（404、非金鑰 403、limit: 0）才換，
     // 429/5xx 是暫時的，不換。
-    const primaryCheck = names.indexOf(s.model) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.model, key);
+    let primaryCheck = names.indexOf(s.model) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.model, key);
     const projectBlocked = /free tier is not available|FREE_TIER_VERIFICATION|reported as leaked|denied access|API_KEY|API key/i;
     const fallbackCheckEarly = names.indexOf(s.fallback) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.fallback, key);
     // 另一個模型打得通 = 專案/金鑰沒問題，這個 403 是型號自己的，算退役。
@@ -2998,19 +3018,20 @@ function monthlyModelCheck() {
       const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback && n !== s.model; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
-        if (Date.now() - monthlyStart > 240000) break; // 留時間給名單更新和通知
+        if (Date.now() - monthlyStart > 180000) break; // 留時間給名單更新和通知
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
         console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
+        primaryCheck = { ok: true, code: 200, body: '' };
         if (!safeSetProp('GEMINI_MODEL', picked)) {
-          if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
-        } else if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
+          monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
+        } else monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新主要模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.model + ' 已退役，但找不到可用的 Flash 模型');
         // 換不了要通知擁有者：不然接下來一個月回答全走備用模型，沒人知道。
-        if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，但找不到可用的新模型，回答會先用備用模型，請檢查。');
+        monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，但找不到可用的新模型，回答會先用備用模型，請檢查。');
       }
     } else {
       console.log('每月模型檢查：主要模型 ' + s.model + ' 還在，不換');
@@ -3029,30 +3050,32 @@ function monthlyModelCheck() {
       const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary && n !== s.fallback; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
-        if (Date.now() - monthlyStart > 240000) break; // 留時間給名單更新和通知
+        if (Date.now() - monthlyStart > 180000) break; // 留時間給名單更新和通知
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
         if (!safeSetProp('GEMINI_MODEL_FALLBACK', picked)) {
-          if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
-        } else if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
+          monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
+        } else monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新備用模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，但找不到可用的 Flash-Lite 模型');
-        if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，但找不到可用的新模型，請檢查。');
+        monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，但找不到可用的新模型，請檢查。');
       }
     } else {
       console.log('每月模型檢查：備用模型 ' + s.fallback + ' 還在，不換');
     }
   } else {
     console.log('每月模型檢查：拿不到模型清單，這次不換模型');
-    if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：拿不到模型清單，這次沒有檢查模型有沒有退役。下個月會再試；如果回答開始變慢或出錯，請檢查設定。');
+    monthlyPush(s.ownerId, '查核機器人每月檢查：拿不到模型清單，這次沒有檢查模型有沒有退役。下個月會再試；如果回答開始變慢或出錯，請檢查設定。');
   }
 
   // 同一次每月檢查也更新不可靠來源名單（失敗不影響模型檢查；模型清單拿不到時也要更新）。
   // 更新失敗要通知擁有者：不然名單默默停在舊版幾個月，沒人知道。
-  if (!updateCredibilityLists() && s.ownerId) {
+  if (Date.now() - monthlyStart > 240000) {
+    monthlyPush(s.ownerId, '查核機器人每月檢查：時間不夠，這次沒有更新不可靠來源名單，下個月會再試。');
+  } else if (!updateCredibilityLists()) {
     monthlyPush(s.ownerId, '查核機器人每月檢查：不可靠來源名單更新失敗，繼續用舊名單。可能是來源網站掛了或清單格式變了，請檢查執行紀錄。');
   }
 }
@@ -3140,7 +3163,7 @@ function pushLine(userId, text) {
         contentType: 'application/json',
         headers: { Authorization: 'Bearer ' + token, 'X-Line-Retry-Key': retryKey },
         payload: JSON.stringify({ to: userId, messages: [{ type: 'text', text: truncateForLine(text) }] }),
-        muteHttpExceptions: true
+        muteHttpExceptions: true, timeoutSeconds: 30
       });
       const code = res.getResponseCode();
       if (code === 200 || code === 409) return true; // 409 = 同 retry key 已接受
@@ -3162,7 +3185,7 @@ function showChecking(chatId, isGroup, s) {
         contentType: 'application/json',
         headers: { Authorization: 'Bearer ' + token },
         payload: JSON.stringify({ chatId: chatId, loadingSeconds: 60 }),
-        muteHttpExceptions: true
+        muteHttpExceptions: true, timeoutSeconds: 30
       });
       // LINE 成功回 202；失敗只寫進 log，不擋查核（之前連失敗都不記，查不出原因）
       if (res.getResponseCode() !== 200 && res.getResponseCode() !== 202) {
@@ -3189,12 +3212,12 @@ function lineQuota() {
   } catch (e) {}
   try {
     const q = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota', { timeoutSeconds: 15,
-      method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+      method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true, timeoutSeconds: 30
     });
     if (q.getResponseCode() !== 200) return null;
     const quota = JSON.parse(q.getContentText());
     const c = UrlFetchApp.fetch(LINE_API_BASE + 'message/quota/consumption', { timeoutSeconds: 15,
-      method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+      method: 'get', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true, timeoutSeconds: 30
     });
     if (c.getResponseCode() !== 200) return null;
     const used = JSON.parse(c.getContentText()).totalUsage;
@@ -3493,7 +3516,7 @@ function scrubBodyUrls(text, allowedUrls) {
       const trail = (u.match(/[.,;:!?]+$/) || [''])[0];
       return hostOf(u.slice(0, u.length - trail.length)) + trail;
     })
-    .replace(/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s，。；、）】)]*/gi, function (u) { return allowedUrls[u] || allowedUrls['https://' + u] ? u : u.replace(/^www\./i, '').split('/')[0]; });
+    .replace(/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s，。；、）】)]*/gi, function (u) { return allowedUrls[u] || allowedUrls['https://' + u] || allowedUrls['http://' + u] ? u : u.replace(/^www\./i, '').split('/')[0]; });
 }
 function attachSources(text, items, limit, showSources, indexMap) {
   items = (items || []).slice(0, limit || (items || []).length);
@@ -3540,7 +3563,7 @@ function readMediaText(media, s) {
     : '請把這張圖片裡的所有文字完整寫出來。如果圖片裡沒有文字，就簡單描述圖片在說什麼。只要寫文字和描述，不要加任何判斷或查核。';
   let res = callGeminiModel(model, key, prompt, media, s, false, true);
   if (!res.ok && s.model && s.model !== model &&
-      (res.code === 429 || res.code === 404 || res.code === 0 || res.code >= 500)) {
+      (res.code === 429 || res.code === 404 || res.code === 403 || res.code === 0 || res.code >= 500)) {
     // 備用讀不到（額度/暫時錯誤）就用主要模型讀一次：不讀就完全沒搜尋。
     res = callGeminiModel(s.model, key, prompt, media, s, false, true);
   }
@@ -3686,7 +3709,7 @@ function askGemini(question, media, s, searchQuery) {
       if (titleDomains.length) it._displayDomain = titleDomains[0];
       kept.push(it);
       const oi = (it.origIndex !== undefined ? it.origIndex : i) + 1;
-      (it.dupIndex || []).forEach(function (d) { if (d !== it.origIndex) indexMap[d + 1] = i + 1; });
+      (it.dupIndex || []).forEach(function (d) { indexMap[d + 1] = kept.length; });
       if (!indexMap[oi]) indexMap[oi] = kept.length;
     });
     // 跟 Exa 一樣按可信度排序再切數量：權威來源不能因為 Google
@@ -3783,11 +3806,11 @@ function callGeminiModel(model, key, question, media, s, useTools, raw) {
   // 429 保留重試（免費版 grounding 就是 429）。400/403 要內文提到
   // tool/search/grounding 才重試。
   const toolRelated = res.code === 429 || /tool|search|grounding/i.test(res.body || '');
-  if (useTools && !dailyQuota && toolRelated && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED|reported as leaked/i.test(res.body)) {
+  if (useTools && !dailyQuota && toolRelated && (!GEMINI_DEADLINE || GEMINI_DEADLINE - Date.now() > 120000) && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED|reported as leaked/i.test(res.body)) {
     console.log(res.code + '，改用無搜尋重試');
     let res2 = tryOnce(model, key, question, media, false, s, raw);
     res2.toolFailed = true;
-    if (!res2.ok && (res2.code === 0 || res2.code >= 500)) {
+    if (!res2.ok && (res2.code === 0 || res2.code >= 500) && (!GEMINI_DEADLINE || GEMINI_DEADLINE - Date.now() > 75000)) {
       Utilities.sleep(2000);
       res2 = tryOnce(model, key, question, media, false, s, raw);
       res2.toolFailed = true;
@@ -4011,7 +4034,7 @@ function downloadLineImage(messageId) {
   try {
     const res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
       headers: { Authorization: 'Bearer ' + token },
-      muteHttpExceptions: true
+      muteHttpExceptions: true, timeoutSeconds: 30
     });
     if (res.getResponseCode() !== 200) { console.log('下載圖片失敗，狀態碼：' + res.getResponseCode()); return { ok: false, reason: 'failed' }; }
     const bytes = res.getContent();
@@ -4045,14 +4068,14 @@ function downloadLineVideo(messageId) {
   try {
     let res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
       headers: { Authorization: 'Bearer ' + token },
-      muteHttpExceptions: true
+      muteHttpExceptions: true, timeoutSeconds: 30
     });
     if (res.getResponseCode() === 202) {
       for (let i = 0; i < 5; i++) {
         Utilities.sleep(2000);
         const st = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content/transcoding', {
           headers: { Authorization: 'Bearer ' + token },
-          muteHttpExceptions: true
+          muteHttpExceptions: true, timeoutSeconds: 30
         });
         if (st.getResponseCode() >= 500 || st.getResponseCode() === 429) continue; // 暫時錯誤等下一輪，不要直接判失敗
         if (st.getResponseCode() !== 200) return { ok: false, reason: 'failed' };
@@ -4064,7 +4087,7 @@ function downloadLineVideo(messageId) {
       }
       res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
         headers: { Authorization: 'Bearer ' + token },
-        muteHttpExceptions: true
+        muteHttpExceptions: true, timeoutSeconds: 30
       });
     }
     if (res.getResponseCode() === 202) return { ok: false, reason: 'preparing' }; // 轉檔說好了內容還沒好
@@ -4135,7 +4158,7 @@ function replyMessages(replyToken, messages) {
       contentType: 'application/json',
       headers: { Authorization: 'Bearer ' + token },
       payload: JSON.stringify(payload),
-      muteHttpExceptions: true
+      muteHttpExceptions: true, timeoutSeconds: 30
     });
     const code = res.getResponseCode();
     if (code !== 200 && code < 500) {
@@ -4160,7 +4183,7 @@ function replyMessages(replyToken, messages) {
       const res2 = UrlFetchApp.fetch(LINE_REPLY_URL, {
         method: 'post', contentType: 'application/json',
         headers: { Authorization: 'Bearer ' + token },
-        payload: JSON.stringify(payload), muteHttpExceptions: true
+        payload: JSON.stringify(payload), muteHttpExceptions: true, timeoutSeconds: 30
       });
       const code2 = res2.getResponseCode();
       if (code2 === 200) { markEventDone(replyToken); return true; }
