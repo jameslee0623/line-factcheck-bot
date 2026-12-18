@@ -2025,7 +2025,7 @@ function startsWithTrigger(text, triggers) {
     if (/[a-z]$/i.test(tr) && /^[a-z]/i.test(rest)) return false;
     // 單字觸發詞「查」黏著日常詞開頭不算；查一下/幫我查這種長觸發詞照舊。
     if (tr === '查' && TRIGGER_FALSE_FRIENDS.some(function (w) { return t.indexOf(w) === 0; })) return false;
-    if (tr === '查一下' && /^查一下[子下]/.test(t)) return false; // 查一下子就回來 = 日常話
+    if (/^查一下[子下]/.test(t)) return false; // 查一下子就回來 = 日常話（查/查一下都不能觸發）
     return true;
   });
 }
@@ -2992,7 +2992,7 @@ function stripModelSources(text) {
     const tail = t.slice(m.index + m[0].length);
     // 清單形狀只看標題後前 3 行（或同一行）：正文「參考資料：疾管署指出…」
     // 後面接編號理由不是來源清單，不能整段切掉。
-    const near = tail.split('\n').slice(0, 3).join('\n');
+    const near = tail.split('\n').slice(0, 2).join('\n');
     if (!/(^|\n)\s*(-|•|\d+[.、]|\[\d+\]|https?:\/\/)/.test(near) &&
         !/^\s*\[\d+\]/.test(tail)) continue;
     let body = t.slice(0, m.index).trim();
@@ -3063,7 +3063,7 @@ function attachSources(text, items, limit, showSources, indexMap) {
     const list = citationNums(nums);
     if (!list) return m;
     if (list.every(function (v) { return v > 20; })) return m; // [42]/[2024] 是內容；[0] 是壞引用
-    if (!indexMap && list.every(function (v) { return v >= 1 && v <= items.length; })) return m;
+    if (!indexMap && list.every(function (v) { return v >= 1 && v <= items.length; })) return /^\[[\d,\s-]+\]$/.test(m) ? m : '[' + list.join(',') + ']';
     const mapped = [];
     for (let i = 0; i < list.length; i++) {
       if (list[i] > 20) { if (mapped.indexOf(list[i]) === -1) mapped.push(list[i]); continue; }
