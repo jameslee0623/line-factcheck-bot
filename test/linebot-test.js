@@ -1768,7 +1768,7 @@ t('121. watchdog: both models fail twice, push sent to owner once', () => {
   e.props.delete('WATCHDOG_LAST_TEST'); e.sb.watchdogCheck();
   e.props.delete('WATCHDOG_LAST_TEST'); e.sb.watchdogCheck();
   eq(e.pushes.length, 1, 'no repeat push within 24h');
-  eq(e.props.get('WATCHDOG_FAILS'), '4', 'fails keep counting during outage');
+  eq(e.props.get('WATCHDOG_FAILS'), '2', 'fails capped at alert threshold');
 });
 
 t('122. watchdog: both fail but no owner, no push and no crash', () => {
@@ -1819,7 +1819,7 @@ t('126. heartbeat: pings on every run, back to 15 minutes', () => {
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
   e.sb.watchdogCheck();
   e.sb.watchdogCheck();
-  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 2, 'pinged on both runs');
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 3, 'pinged both runs + recovery ping');
 });
 
 t('127. heartbeat: ping happens even when the Gemini check fails', () => {
@@ -1840,7 +1840,7 @@ t('128. heartbeat: ping failure does not break the watchdog', () => {
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
   e.state.hcCode = 500;
   e.sb.watchdogCheck();
-  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 1, 'ping attempted');
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 2, 'ping attempted + recovery ping');
   eq(e.props.get('WATCHDOG_FAILS'), '0', 'watchdog still completed');
 });
 
@@ -4237,7 +4237,7 @@ t('324. watchdog: ping every run, model test spaced 25 min', () => {
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
   e.sb.watchdogCheck();
   e.sb.watchdogCheck();
-  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 2, 'pinged both runs');
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 3, 'pinged both runs + recovery ping');
   eq(geminiCalls(e).length, 1, 'model tested once');
 });
 

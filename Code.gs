@@ -240,7 +240,7 @@ function setupExaCachedResult() {
   // ?setup 是公開網址，不能讓人一直重新整理燒 Exa 額度。
   try {
     const v = CacheService.getScriptCache().get('setup_exa_ok');
-    const fp = keyFingerprint(prop('EXA_API_KEY', ''));
+    const fp = keyFingerprint(propTrim('EXA_API_KEY', ''));
     if (v === fp + ':1') return '1';
     if (v === fp + ':0') return '0';
     return null;
@@ -254,7 +254,7 @@ function setupPage() {
   try { ownUrl = ScriptApp.getService().getUrl(); } catch (err) { ownUrl = ''; }
   row('部署', 'ok', '版本 ' + SCRIPT_VERSION + (ownUrl ? ' · ' + ownUrl : ''));
   // 2. LINE 權杖：有沒有設、LINE 認不認。
-  const lineToken = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const lineToken = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   var lineOk = false;
   if (!lineToken) {
     row('LINE 權杖', 'bad', '未設定 LINE_CHANNEL_ACCESS_TOKEN');
@@ -298,7 +298,7 @@ function setupPage() {
         // doPost 讀的是 e.parameter.token，Apps Script 會把 + 解成空白；
         // 這裡要用同樣的解法比對，不然密鑰含 + 時這頁說正確、機器人卻全拒。
         if (tokenMatch) { try { endpointToken = decodeURIComponent(tokenMatch[1].replace(/\+/g, ' ')); } catch (e) { endpointToken = tokenMatch[1]; } }
-        const webhookToken = prop('WEBHOOK_TOKEN', '');
+        const webhookToken = propTrim('WEBHOOK_TOKEN', '');
         if (!endpoint) {
           row('Webhook', 'bad', 'LINE 沒有設定 webhook 網址');
         } else if (data.active === false) {
@@ -372,6 +372,10 @@ function setupPage() {
       if (names.indexOf(s0.fallback) < 0) missing.push('備用模型 ' + s0.fallback);
       if (missing.length) {
         row('Gemini 金鑰', 'bad', '金鑰有效，但' + missing.join('、') + '不在 Google 清單裡（可能已退役，每月檢查會換）');
+      } else if (s0.model === s0.fallback) {
+        row('Gemini 金鑰', 'bad', '主要模型和備用模型設成同一個（' + s0.model + '），守望者不會測模型，每月檢查會換備用');
+      } else if (s0.fallback.toLowerCase().indexOf('lite') === -1) {
+        row('Gemini 金鑰', 'warn', '備用模型 ' + s0.fallback + ' 不是 Lite 版，守望者每約 30 分鐘測一次可能燒掉它的免費額度');
       } else {
         row('Gemini 金鑰', 'ok', '有效（' + s0.model + ' / ' + s0.fallback + ' 都在；未測額度）');
       }
@@ -380,7 +384,7 @@ function setupPage() {
   // 7. Exa 搜尋：沒設也能回答，只查有沒有設、有沒有效。測一次花一次搜尋額度。
   if (!toggleProp('EXA', true)) {
     row('Exa 搜尋', 'warn', '已關閉（查核改用 Google 搜尋，仍可回答）');
-  } else if (!prop('EXA_API_KEY', '')) {
+  } else if (!propTrim('EXA_API_KEY', '')) {
     row('Exa 搜尋', 'warn', '未設定（查核改用 Google 搜尋，仍可回答）');
   } else if (setupExaCachedResult() !== null) {
     // 10 分鐘內測過就不要再花一次搜尋額度：這頁沒上鎖，
@@ -391,29 +395,30 @@ function setupPage() {
     try {
       const exa = UrlFetchApp.fetch('https://api.exa.ai/search', {
         method: 'post', contentType: 'application/json',
-        headers: { 'x-api-key': prop('EXA_API_KEY', '') },
+        headers: { 'x-api-key': propTrim('EXA_API_KEY', '') },
         payload: JSON.stringify({ query: 'test', type: 'auto', numResults: 1 }),
         muteHttpExceptions: true
       });
       const exaOk = exa.getResponseCode() === 200;
-      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(prop('EXA_API_KEY', '')) + (exaOk ? ':1' : ':0'), 600); } catch (e) {}
+      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(propTrim('EXA_API_KEY', '')) + (exaOk ? ':1' : ':0'), 600); } catch (e) {}
       if (exaOk) {
         row('Exa 搜尋', 'ok', '有效');
       } else {
         row('Exa 搜尋', 'bad', '無效，Exa 回 ' + exa.getResponseCode() + '（查核改用 Google 搜尋）');
       }
     } catch (err) {
-      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(prop('EXA_API_KEY', '')) + ':0', 600); } catch (e) {}
+      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(propTrim('EXA_API_KEY', '')) + ':0', 600); } catch (e) {}
       row('Exa 搜尋', 'bad', '連不上 Exa：' + err + '（查核改用 Google 搜尋）');
     }
   }
   // 8. Healthchecks：只看有沒有設，這裡不 ping（ping 會假裝機器人還活著）。
-  const hcUrl = prop('HEALTHCHECKS_URL', '').trim();
+  const hcUrl = propTrim('HEALTHCHECKS_URL', '').trim();
   if (!hcUrl) row('Healthchecks', 'warn', '未設定（沒有外部監控）');
-  else if (/^https:\/\/hc-ping\.com\//.test(hcUrl)) row('Healthchecks', 'ok', '已設定（監控網址不顯示）');
-  else row('Healthchecks', 'warn', '網址格式不對（應該是 https://hc-ping.com/ 開頭）');
+  else if (/\/fail\/?$/.test(hcUrl)) row('Healthchecks', 'warn', '網址結尾多了 /fail，請貼 ping 網址本身');
+  else if (/^https:\/\/[^/]+\/.+/.test(hcUrl)) row('Healthchecks', 'ok', '已設定（監控網址不顯示；這頁不 ping，無法確認網址真的對）');
+  else row('Healthchecks', 'warn', '網址格式不對（應該是 https://hc-ping.com/ 加一串代碼）');
   // 9. Webhook 密鑰：只看有沒有設，絕對不顯示它的值。
-  const wt = prop('WEBHOOK_TOKEN', '');
+  const wt = propTrim('WEBHOOK_TOKEN', '');
   if (!wt) row('Webhook 密鑰', 'bad', '未設定——機器人會拒絕所有訊息，請設定');
   else if (wt.length < 20) row('Webhook 密鑰', 'warn', '太短（建議 20 個字元以上的隨機字串，不要用文件裡的範例）');
   else row('Webhook 密鑰', 'ok', '已設定');
@@ -495,8 +500,8 @@ function settings() {
     fetchLinkText: toggleProp('FETCH_LINK_TEXT', true),
     image: toggleProp('IMAGE', true),
     video: toggleProp('VIDEO', true),
-    exa: toggleProp('EXA', true) && prop('EXA_API_KEY', '') !== '',
-    exaKey: prop('EXA_API_KEY', '') !== '',
+    exa: toggleProp('EXA', true) && propTrim('EXA_API_KEY', '') !== '',
+    exaKey: propTrim('EXA_API_KEY', '') !== '',
     // 開關解析見 toggleProp：手動寫 true/on 算開，false/off 算關。
     showChecking: toggleProp('SHOW_CHECKING', false),
     dark: toggleProp('DARK_BG', true),
@@ -513,14 +518,15 @@ function isOwner(userId, s) {
 // 第一次在 1:1 傳送「設定」的人自動成為擁有者（只限 1:1，不限群組）。
 function claimOwner(userId) {
   // 兩個人同時第一次傳「設定」不能都認領成功：檢查+寫入要在鎖裡一次做完。
-  return withLock(function () {
+  const r = withLock(function () {
     if (!prop('OWNER_USER_ID', '').trim() && userId) {
       setProp('OWNER_USER_ID', userId);
       console.log('擁有者設定為: ' + userId);
       return true;
     }
     return prop('OWNER_USER_ID', '').trim() === userId;
-  }, true) === true;
+  }, true);
+  return r === undefined ? 'locked' : r === true;
 }
 
 // ---------- 設定面板狀態 ----------
@@ -572,7 +578,7 @@ function learnGroupAndMember(src) {
   const chatId = src && src.type === 'group' ? src.groupId : (src && src.type === 'room' ? src.roomId : '');
   const kind = src && src.type === 'room' ? 'room' : 'group';
   if (!chatId) return;
-  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) return;
   // 學不到就先記著一小時不要重試：以前每一則訊息都重打 LINE 接口，
   // 拖慢回覆。成功學到的不受影響。
@@ -592,6 +598,14 @@ function learnGroupAndMember(src) {
   const stale = function (key) { return !learnedAt[key] || Date.now() - learnedAt[key] > 30 * 86400000; };
   function markLearned(key) {
     learnedAt[key] = Date.now();
+    // 每成員一筆會塞爆 9KB：超過就丟最舊的一半（那些名字提早刷新，
+    // 代價只是多打一次 LINE 接口），不能讓寫入永遠失敗、每則訊息重抓。
+    let keys = Object.keys(learnedAt);
+    while (keys.length > 80) {
+      keys.sort(function (a, b) { return learnedAt[a] - learnedAt[b]; });
+      keys.slice(0, Math.ceil(keys.length / 2)).forEach(function (k) { delete learnedAt[k]; });
+      keys = Object.keys(learnedAt);
+    }
     const json = JSON.stringify(learnedAt);
     if (fitsProp(json)) { try { setProp('LEARNED_AT', json); } catch (e) {} }
   }
@@ -609,11 +623,20 @@ function learnGroupAndMember(src) {
       const g = kind === 'room' ? { groupName: names[chatId] || '多人聊天室' }
         : lineGet(kind + '/' + encodeURIComponent(chatId) + '/summary', token);
       if (g && g.groupName) {
-        names[chatId] = g.groupName;
-        const json = JSON.stringify(names);
-        if (fitsProp(json)) {
+        // 寫入前在鎖裡重讀合併：兩個新群組同時說話不能互相蓋掉。
+        const wrote = withLock(function () {
+          const fresh = jsonProp('GROUP_NAMES', {});
+          const merged = (!fresh || typeof fresh !== 'object' || Array.isArray(fresh)) ? {} : fresh;
+          merged[chatId] = g.groupName;
+          const json = JSON.stringify(merged);
+          if (!fitsProp(json)) return false;
           setProp('GROUP_NAMES', json);
+          return true;
+        }, true);
+        if (wrote) {
           markLearned(chatId);
+        } else if (wrote === undefined) {
+          // 拿不到鎖：這次不學，下一則訊息再學，不要記失敗一小時。
         } else {
           console.log('群組名單太大了，不再學習新群組（' + json.length + ' 字）');
           learnFailed('g:' + chatId);
@@ -629,11 +652,18 @@ function learnGroupAndMember(src) {
       if ((!members[src.userId] || stale(chatId + ':' + src.userId)) && !recentlyFailed('m:' + chatId + ':' + src.userId)) {
         const m = lineGet(kind + '/' + encodeURIComponent(chatId) + '/member/' + encodeURIComponent(src.userId), token);
         if (m && m.displayName) {
-          members[src.userId] = m.displayName;
-          const json = JSON.stringify(members);
-          if (fitsProp(json)) {
+          const wroteM = withLock(function () {
+            const fresh = jsonProp(key, {});
+            const merged = (!fresh || typeof fresh !== 'object' || Array.isArray(fresh)) ? {} : fresh;
+            merged[src.userId] = m.displayName;
+            const json = JSON.stringify(merged);
+            if (!fitsProp(json)) return false;
             setProp(key, json);
+            return true;
+          }, true);
+          if (wroteM) {
             markLearned(chatId + ':' + src.userId);
+          } else if (wroteM === undefined) {
           } else {
             console.log('成員名單太大了，不再學習新成員（' + json.length + ' 字）');
             learnFailed('m:' + chatId + ':' + src.userId);
@@ -684,7 +714,7 @@ function isAllowed(groupId, userId) {
 }
 
 function setAllowed(groupId, userId, on) {
-  return withLock(function () { setAllowedInner(groupId, userId, on); }, true);
+  return withLock(function () { setAllowedInner(groupId, userId, on); return true; }, true) === true;
 }
 function setAllowedInner(groupId, userId, on) {
   let map = allowMap(groupId);
@@ -708,7 +738,7 @@ function setAllowedInner(groupId, userId, on) {
 }
 
 function setAllAllowed(groupId, on) {
-  return withLock(function () { setAllAllowedInner(groupId, on); }, true);
+  return withLock(function () { setAllAllowedInner(groupId, on); return true; }, true) === true;
 }
 function setAllAllowedInner(groupId, on) {
   if (on) {
@@ -1528,7 +1558,7 @@ function rememberMessage(chatId, msg, senderName, s) {
   if (!msg || !msg.id) return;
   if (msg.type !== 'text' && msg.type !== 'image' && msg.type !== 'video') return;
   // 讀-改-寫在鎖裡：群組同時兩則訊息不能互相蓋掉記住的內容。
-  withLock(function () { rememberMessageInner(chatId, msg, senderName, s); });
+  withLock(function () { rememberMessageInner(chatId, msg, senderName, s); }, true); // 拿不到鎖就跳過：蓋掉舊清單比少記一則更糟
 }
 function rememberMessageInner(chatId, msg, senderName, s) {
   try {
@@ -1681,8 +1711,9 @@ function handleEventInner(ev) {
     // 設定面板：1:1 裡整則訊息只有「設定 / setting / settings」才開
     if (!isGroup && isPanelTrigger(text)) {
       rememberMessage(chatId, msg, senderName, s);
-      if (!claimOwner(src.userId)) {
-        replyLine(token, '設定只有擁有者可以使用。', s);
+      const claim = claimOwner(src.userId);
+      if (claim !== true) {
+        replyLine(token, claim === 'locked' ? '系統忙碌中，請再傳一次「設定」。' : '設定只有擁有者可以使用。', s);
         return;
       }
       clearPanelState(src.userId);
@@ -1691,14 +1722,15 @@ function handleEventInner(ev) {
     }
 
     // 擁有者在 1:1 的面板操作（直接指令或接續輸入）
-    if (!isGroup && isOwner(src.userId, s) && !(msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers)))) {
+    if (!isGroup && isOwner(src.userId, s) && !(msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers) || /^(查核|查詢)(這個|一下|這則)?/.test(text)))) {
       // 回覆指定查核不能被面板等輸入狀態吃掉：按了更改提示詞又回覆
       // 謠言 @ 機器人，面板會把「@Bot」存成新提示詞。引用查核優先。
       if (handlePanelText(token, text, src.userId, s)) { rememberMessage(chatId, msg, senderName, s); return; }
     }
 
     // 回覆指定查核：回覆某則訊息並 @ 機器人或打觸發詞，查被回覆的那則，不是回覆本身
-    if (msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers))) {
+    if (msg.quotedMessageId && (isMentioned(msg) || startsWithTrigger(text, s.triggers) || /^(查核|查詢)(這個|一下|這則)?/.test(text))) {
+      if (!isGroup) clearPanelState(src.userId); // 引用查核 = 放棄進行中的設定，下一則私訊不能被吃成設定值
       const target = findRecentMessage(chatId, msg.quotedMessageId, s);
       rememberMessage(chatId, msg, senderName, s);
       if (!target) {
@@ -1725,7 +1757,7 @@ function handleEventInner(ev) {
       // 使用者回覆時打的問題要一起送去查核，不能丟掉只查被回覆的內容：
       // 「查 這張圖說的藥真的有效嗎」問的是藥，不是泛泛查核整張圖。
       // @ 機器人的那段字要拿掉，只留使用者自己打的話。
-      let userWords = stripTrigger(text, s.triggers);
+      let userWords = stripTrigger(text, s.triggers).replace(/^(查核|查詢)(這個|一下|這則)?\s*/, '');
       if (target.type === 'image') {
         const img = downloadLineImage(target.id);
         if (!img.ok) {
@@ -1869,6 +1901,7 @@ function startsWithTrigger(text, triggers) {
     if (/[a-z]$/i.test(tr) && /^[a-z]/i.test(rest)) return false;
     // 單字觸發詞「查」黏著日常詞開頭不算；查一下/幫我查這種長觸發詞照舊。
     if (tr === '查' && TRIGGER_FALSE_FRIENDS.some(function (w) { return t.indexOf(w) === 0; })) return false;
+    if (tr === '查一下' && /^查一下[子下]/.test(t)) return false; // 查一下子就回來 = 日常話
     return true;
   });
 }
@@ -1949,7 +1982,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (text === '提示詞') {
     savePanelState(userId, { step: 'await_prompt' });
-    replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark));
+    replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark, '提示詞'));
     return true;
   }
 
@@ -2012,7 +2045,15 @@ function handlePanelText(token, text, userId, s) {
       replyLine(token, '請傳送觸發詞，用逗號分開，例如：查,?fact,幫我查，或傳送「取消」離開。', s);
       return true;
     }
-    setProp('TRIGGERS', list.join(','));
+    if (list.length > 50) {
+      replyLine(token, '觸發詞太多了（最多 50 個），請減少後再傳，或傳送「取消」離開。', s);
+      return true;
+    }
+    try { setProp('TRIGGERS', list.join(',')); } catch (e) {
+      clearPanelState(userId);
+      replyLine(token, '觸發詞存不進去，請減少後再試。', s);
+      return true;
+    }
     clearPanelState(userId);
     replyConfirm(token, '觸發詞改成：' + list.join('、') + '。', s);
     return true;
@@ -2086,25 +2127,25 @@ function handlePostback(ev) {
       : key === 'MAX_SOURCES' ? '1 到 10，例如：10'
       : key === 'REMEMBER_HOURS' ? '1 到 6，例如：6'
       : key === 'REMEMBER_COUNT' ? '5 到 50，例如：20' : '例如：500';
-    replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark));
+    if (!replyFlex(token, copyFlex('更改數字', '點下面複製目前的數字，貼到輸入框再改，傳送給我（' + hint + '）。傳送「取消」可以離開。', cur, '複製目前數字', s.dark), '目前的數字是 ' + cur + '（' + hint + '）。請直接傳送新的數字給我，或傳送「取消」離開。')) clearPanelState(userId);
     return;
   }
   if (p[1] === 'prompt') {
     savePanelState(userId, { step: 'await_prompt' });
-    replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark));
+    if (!replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark, '提示詞'), '卡片打不開。請直接傳送新的提示詞給我（{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉），或傳送「取消」離開。')) clearPanelState(userId);
     return;
   }
   if (p[1] === 'triggers') {
     savePanelState(userId, { step: 'await_triggers' });
-    replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,?fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark, '觸發詞'));
+    if (!replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,?fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark, '觸發詞'), '目前的觸發詞是：' + s.triggers.join(',') + '。請直接傳送新的觸發詞給我（用逗號分開），或傳送「取消」離開。')) clearPanelState(userId);
     return;
   }
   if (p[1] === 'groups') {
-    replyFlex(token, groupListFlex(s, p[2]));
+    replyFlex(token, groupListFlex(s, p[2]), '卡片打不開，無法選擇群組。請傳送「設定」再試一次。');
     return;
   }
   if (p[1] === 'group') {
-    replyFlex(token, memberFlex(p[2] || '', s, p[3]));
+    replyFlex(token, memberFlex(p[2] || '', s, p[3], p[4]), '卡片打不開，無法選擇成員。請傳送「設定」再試一次。');
     return;
   }
   if (p[1] === 'user') {
@@ -2112,26 +2153,32 @@ function handlePostback(ev) {
     const uid = p[3] || '';
     if (!groupId || !uid) return;
     try {
-      setAllowed(groupId, uid, !isAllowed(groupId, uid));
+      if (!setAllowed(groupId, uid, !isAllowed(groupId, uid))) {
+        replyLine(token, '系統忙碌中，這次沒有改到，請再按一次。', s);
+        return;
+      }
     } catch (e) {
       console.log('儲存自動查核名單失敗：' + e);
       replyLine(token, '名單太大了，存不進去。', s);
       return;
     }
-    replyFlex(token, memberFlex(groupId, settings()));
+    replyFlex(token, memberFlex(groupId, settings(), p[4], p[5]));
     return;
   }
   if (p[1] === 'all') {
     const groupId = p[2] || '';
     if (!groupId) return;
     try {
-      setAllAllowed(groupId, p[3] === 'on');
+      if (!setAllAllowed(groupId, p[3] === 'on')) {
+        replyLine(token, '系統忙碌中，這次沒有改到，請再按一次。', s);
+        return;
+      }
     } catch (e) {
       console.log('儲存自動查核名單失敗：' + e);
       replyLine(token, '名單太大了，存不進去。', s);
       return;
     }
-    replyFlex(token, memberFlex(groupId, settings()));
+    replyFlex(token, memberFlex(groupId, settings(), p[4], p[5]));
     return;
   }
 }
@@ -2274,7 +2321,7 @@ function groupListFlex(s, offset) {
   const rows = shown.map(function (gid) {
     const members = jsonProp('GROUP_MEMBERS_' + gid, {});
     const n = Object.keys(members).length;
-    return flexRow(names[gid] || gid, n + ' 位成員', flexBtn('選擇', 'panel:group:' + gid), s.dark);
+    return flexRow(names[gid] || gid, n + ' 位成員', flexBtn('選擇', 'panel:group:' + gid + ':0:' + offset), s.dark);
   });
   if (!rows.length) {
     rows.push({ type: 'text', text: '還沒有群組記錄。群組裡有人說話後，群組才會出現在這裡。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
@@ -2285,7 +2332,7 @@ function groupListFlex(s, offset) {
   return flexBubble('選擇群組', '先選群組，再選成員', rows, null, s.dark);
 }
 
-function memberFlex(groupId, s, offset) {
+function memberFlex(groupId, s, offset, groupOffset) {
   const names = jsonProp('GROUP_NAMES', {});
   const title = (names[groupId] || '群組') + ' · 自動查核對象';
   const members = jsonProp('GROUP_MEMBERS_' + groupId, {});
@@ -2298,16 +2345,16 @@ function memberFlex(groupId, s, offset) {
   const rows = shown.map(function (uid) {
     let label = members[uid] || uid;
     if (nameCounts[label] > 1) label = label + '（…' + uid.slice(-4) + '）';
-    return flexRow(label, isAllowed(groupId, uid) ? '開' : '關', flexBtn('切換', 'panel:user:' + groupId + ':' + uid), s.dark);
+    return flexRow(label, isAllowed(groupId, uid) ? '開' : '關', flexBtn('切換', 'panel:user:' + groupId + ':' + uid + ':' + offset + ':' + (groupOffset || 0)), s.dark);
   });
   if (!rows.length) {
     rows.push({ type: 'text', text: '這個群組還沒有成員記錄。有人說話後，名字才會出現在這裡。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
   }
-  if (offset > 0) rows.push(flexBtn('上一頁', 'panel:group:' + groupId + ':' + Math.max(0, offset - 40)));
-  if (offset + shown.length < ids.length) rows.push(flexBtn('下一頁（共 ' + ids.length + ' 位成員）', 'panel:group:' + groupId + ':' + (offset + 40)));
-  rows.push(flexBtn('全部開啟', 'panel:all:' + groupId + ':on'));
-  rows.push(flexBtn('全部關閉', 'panel:all:' + groupId + ':off'));
-  rows.push(flexBtn('回群組列表', 'panel:groups'));
+  if (offset > 0) rows.push(flexBtn('上一頁', 'panel:group:' + groupId + ':' + Math.max(0, offset - 40) + ':' + (groupOffset || 0)));
+  if (offset + shown.length < ids.length) rows.push(flexBtn('下一頁（共 ' + ids.length + ' 位成員）', 'panel:group:' + groupId + ':' + (offset + 40) + ':' + (groupOffset || 0)));
+  rows.push(flexBtn('全部開啟', 'panel:all:' + groupId + ':on:' + offset + ':' + (groupOffset || 0)));
+  rows.push(flexBtn('全部關閉', 'panel:all:' + groupId + ':off:' + offset + ':' + (groupOffset || 0)));
+  rows.push(flexBtn('回群組列表', 'panel:groups:' + (groupOffset || 0)));
   rows.push(flexBtn('回設定', 'panel:home'));
   return flexBubble(title, '只有勾選的人會被自動查核', rows, null, s.dark);
 }
@@ -2332,6 +2379,7 @@ function listModels() {
     if (cached) {
       const parsed = JSON.parse(cached);
       if (parsed && parsed.fp === keyFingerprint(key) && Array.isArray(parsed.models)) return parsed.models;
+      if (parsed && parsed.fp === keyFingerprint(key) && parsed.failed) return null;
     }
   } catch (e) {}
   try {
@@ -2347,6 +2395,7 @@ function listModels() {
       const res = UrlFetchApp.fetch(url, { headers: { 'x-goog-api-key': key }, muteHttpExceptions: true });
       if (res.getResponseCode() !== 200) {
         console.log('列出模型失敗 ' + res.getResponseCode());
+        try { CacheService.getScriptCache().put('models_list', JSON.stringify({ fp: keyFingerprint(key), failed: true }), 600); } catch (e) {}
         return null;
       }
       const data = JSON.parse(res.getContentText());
@@ -2363,6 +2412,10 @@ function listModels() {
     const models = all.map(function (m) {
       return { name: (m.name || '').replace(/^models\//, ''), methods: m.supportedGenerationMethods || [] };
     }).filter(function (m) { return m.name; });
+    if (!models.length) {
+      console.log('模型清單過濾後是空的，當拿不到');
+      return null;
+    }
     try { CacheService.getScriptCache().put('models_list', JSON.stringify({ fp: keyFingerprint(key), models: models }), 600); } catch (e) {}
     return models;
   } catch (e) {
@@ -2431,21 +2484,22 @@ function monthlyModelCheck() {
   const key = propTrim('GEMINI_API_KEY', '');
   const models = listModels();
   if (models) {
-    const names = models.map(function (m) { return m.name; });
+    const names = models.filter(function (m) { return (m.methods || []).indexOf('generateContent') !== -1; }).map(function (m) { return m.name; });
 
     if (names.indexOf(s.model) === -1) {
       // 不能挑到備用模型那個：主要=備用時守望者會拿 20 次/天的主要模型
       // 每 30 分鐘測一次，上午就燒光。驗證最多試 3 個，免得每月檢查
       // 跟名單下載一起超過 6 分鐘執行上限。
-      const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback; }).slice(0, 3);
+      const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback; }).slice(0, 6);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
         console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
-        safeSetProp('GEMINI_MODEL', picked);
-        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
+        if (!safeSetProp('GEMINI_MODEL', picked)) {
+          if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
+        } else if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新主要模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.model + ' 已退役，但找不到可用的 Flash 模型');
@@ -2456,17 +2510,18 @@ function monthlyModelCheck() {
       console.log('每月模型檢查：主要模型 ' + s.model + ' 還在，不換');
     }
 
-    if (names.indexOf(s.fallback) === -1) {
+    if (names.indexOf(s.fallback) === -1 || s.fallback === propTrim('GEMINI_MODEL', s.model)) {
       const currentPrimary = propTrim('GEMINI_MODEL', s.model);
-      const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary; }).slice(0, 3);
+      const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary; }).slice(0, 6);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
       }
       if (picked) {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
-        safeSetProp('GEMINI_MODEL_FALLBACK', picked);
-        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
+        if (!safeSetProp('GEMINI_MODEL_FALLBACK', picked)) {
+          if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
+        } else if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新備用模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，但找不到可用的 Flash-Lite 模型');
@@ -2559,7 +2614,7 @@ function ensureMonthlyTrigger() {
 // 注意：只看備用模型，所以備用模型壞了、主要模型還好的時候也會通知——
 // 那時機器人還能回答，只是備用沒了，主要模型的 20 次用完就會全停。
 function pushLine(userId, text) {
-  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token || !userId) return false;
   try {
     const res = UrlFetchApp.fetch(LINE_PUSH_URL, {
@@ -2585,7 +2640,7 @@ function pushLine(userId, text) {
 // 開關開了就推一則「查詢中... 請稍候」（推播按成員數計額度）。
 // 提示失敗絕不擋住查核。
 function showChecking(chatId, isGroup, s) {
-  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token || !chatId) return;
   try {
     if (!isGroup) {
@@ -2611,12 +2666,12 @@ function showChecking(chatId, isGroup, s) {
 // 本月推播額度用量（LINE 官方 API）：回傳 {limit, used}，limit 為 null 表示無上限。
 // 拿不到就回傳 null。只在打開面板時查，不影響查核。
 function lineQuota() {
-  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) return null;
   // 面板每次點按鈕都重畫，額度數字 5 分鐘內不用重查（兩次 LINE 接口），
   // 不然點按鈕的回覆會被接口延遲拖到 replyToken 過期。
   try {
-    const cached = CacheService.getScriptCache().get('line_quota');
+    const cached = CacheService.getScriptCache().get('line_quota_' + keyFingerprint(token));
     if (cached) return JSON.parse(cached);
   } catch (e) {}
   try {
@@ -2632,7 +2687,7 @@ function lineQuota() {
     const used = JSON.parse(c.getContentText()).totalUsage;
     if (typeof used !== 'number') return null;
     const result = { limit: quota.type === 'none' ? null : (typeof quota.value === 'number' ? quota.value : -1), used: used }; // -1=查不到上限，不能顯示成無上限
-    try { CacheService.getScriptCache().put('line_quota', JSON.stringify(result), 300); } catch (e) {}
+    try { CacheService.getScriptCache().put('line_quota_' + keyFingerprint(token), JSON.stringify(result), 300); } catch (e) {}
     return result;
   } catch (err) {
     console.log('查推播額度失敗: ' + err);
@@ -2649,6 +2704,10 @@ function pingOnActivity() {
     // 守望者已確認 Gemini 壞了（連續失敗 2 次以上）就不要用活動 ping
     // 把 Healthchecks 蓋回綠色：那正是外部監控要抓的故障。
     if (numProp('WATCHDOG_FAILS', 0) >= 2) return;
+    // 守望者排程死了（時間戳超過 45 分鐘沒更新）就不要用活動 ping
+    // 蓋住：外部監控正是要抓排程死亡，家人訊息不能替它報平安。
+    const lastOk = Date.parse(prop('WATCHDOG_LAST_OK', '')) || 0;
+    if (lastOk && Date.now() - lastOk > 45 * 60000) return;
     const cache = CacheService.getScriptCache();
     if (cache.get('hc_activity_ping')) return;
     if (pingHealthchecks()) cache.put('hc_activity_ping', '1', 600);
@@ -2662,7 +2721,9 @@ function pingHealthchecks(fail) {
   try {
     // fail=true 打 /fail：Gemini 已確認壞掉時主動讓外部監控變紅，
     // 不要等 ping 過期。網址打錯回 404 也要記 log，不能默默當 ping 成功。
-    const res = UrlFetchApp.fetch(fail ? url.replace(/\/+$/, '') + '/fail' : url, { muteHttpExceptions: true });
+    let pingUrl = url.replace(/\/+$/, '').replace(/\/fail$/, '');
+    if (fail) pingUrl = pingUrl.indexOf('?') === -1 ? pingUrl + '/fail' : pingUrl.replace('?', '/fail?');
+    const res = UrlFetchApp.fetch(pingUrl, { muteHttpExceptions: true });
     const code = res.getResponseCode();
     if (code < 200 || code >= 300) {
       console.log('Healthchecks ping 回 ' + code + '，網址可能打錯');
@@ -2706,7 +2767,7 @@ function watchdogCheck() {
   // 主要=備用時不要測：那是 20 次/天的主要模型，每 30 分鐘測會燒光。
   if (s.fallback === s.model) {
     console.log('守望者：備用模型跟主要模型相同（' + s.model + '），跳過模型測試，請檢查 GEMINI_MODEL_FALLBACK');
-    pingHealthchecks();
+    pingHealthchecks(true); // 設定壞了就讓外部監控變紅，不要假裝健康
     safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
     watchdogAlert(s.ownerId, '查核機器人的備用模型跟主要模型設成同一個（' + s.model + '），守望者已跳過測試，請檢查設定。', 'MODEL');
     return;
@@ -2730,9 +2791,10 @@ function watchdogCheck() {
     const fails = Math.max(0, numProp('WATCHDOG_FAILS', 0) - 1);
     safeSetProp('WATCHDOG_FAILS', String(fails));
     safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
+    if (fails < 2) pingHealthchecks(); // 恢復了立刻報平安，不要等下一個 15 分鐘
     return;
   }
-  const fails = numProp('WATCHDOG_FAILS', 0) + 1;
+  const fails = Math.min(2, numProp('WATCHDOG_FAILS', 0) + 1); // 計數封頂在警報門檻：長故障後一次成功就該恢復綠燈，不要遞減幾十次
   safeSetProp('WATCHDOG_FAILS', String(fails));
   console.log('守望者：備用模型連不上，連續失敗 ' + fails + ' 次');
   if (fails < 2) return;
@@ -3270,7 +3332,7 @@ function friendlyGeminiError(code, body, model) {
 // 下載 LINE 圖片。回傳 { ok: true, data } 或 { ok: false, reason }，
 // reason：'failed' 下載失敗，'tooBig' 超過 Gemini 內嵌上限（跟影片同一個上限）。
 function downloadLineImage(messageId) {
-  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token || !messageId) return { ok: false, reason: 'failed' };
   try {
     const res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
@@ -3297,7 +3359,7 @@ function downloadLineImage(messageId) {
 // reason：'failed' 下載失敗，'preparing' 還在轉檔，'tooBig' 超過上限。
 // 影片剛傳來時可能還在準備：第一次抓到 202，就去問轉檔狀態，最多等 10 秒。
 function downloadLineVideo(messageId) {
-  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token || !messageId) return { ok: false, reason: 'failed' };
   try {
     let res = UrlFetchApp.fetch(LINE_CONTENT_URL + encodeURIComponent(messageId) + '/content', {
@@ -3376,7 +3438,7 @@ function replyConfirm(replyToken, text, s) {
   return false;
 }
 function replyMessages(replyToken, messages) {
-  const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
+  const token = propTrim('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) {
     console.log('未設定 LINE_CHANNEL_ACCESS_TOKEN');
     return false;
@@ -3394,15 +3456,18 @@ function replyMessages(replyToken, messages) {
       muteHttpExceptions: true
     });
     const code = res.getResponseCode();
-    if (code !== 200) {
+    if (code !== 200 && code < 500) {
       console.log('LINE reply 失敗 ' + code + ': ' + res.getContentText().slice(0, 300));
-      // 4xx 是 LINE 明確拒絕（token 過期等）：改推播安全。
-      // 5xx 不確定有沒有送出：當 ambiguous，不要推播造成重複。
-      if (code >= 500) { markEventDone(replyToken); return 'ambiguous'; }
-      return false;
+      return false; // 4xx 是 LINE 明確拒絕（token 過期等）：改推播安全
     }
-    markEventDone(replyToken);
-    return true;
+    if (code === 200) {
+      markEventDone(replyToken);
+      return true;
+    }
+    // 5xx 不確定有沒有送出：跟連線失敗一樣同 token 重試一次，
+    // 不要直接放棄（答案會無聲消失、去重還擋住重送）。
+    console.log('LINE reply 回 ' + code + '，同 token 重試一次');
+    throw new Error('reply 5xx ' + code);
   } catch (err) {
     // 連線層失敗：LINE 可能已經收到並送出了，只是回應遺失。
     // replyToken 單次使用：同 token 重試一次是安全的——
@@ -3442,7 +3507,13 @@ function truncateForLine(text, s) {
   // 正文切短、清單完整保留（清單本身太長就照舊切）。
   const srcAt = t.lastIndexOf('\n\n資料來源：');
   if (srcAt !== -1) {
-    const sources = t.slice(srcAt);
+    let sources = t.slice(srcAt);
+    // 清單本身太長：從尾巴整則拿掉來源，絕不把網址切一半。
+    while (sources.length >= max - 100) {
+      const lastLine = sources.lastIndexOf('\n- ');
+      if (lastLine === -1) break;
+      sources = sources.slice(0, lastLine);
+    }
     if (sources.length < max - 100) {
       return safeSlice(t.slice(0, srcAt), max - sources.length - 2) + '……' + sources;
     }
@@ -3473,8 +3544,13 @@ function replyOrPush(replyToken, text, s, pushTo) {
 }
 
 // Flex 卡片回覆。萬一卡片被 LINE 拒絕，改回文字版設定（至少擁有者還能改）。
-function replyFlex(replyToken, flex) {
-  if (replyMessages(replyToken, [flex])) return true;
+function replyFlex(replyToken, flex, fallbackText) {
+  const r = replyMessages(replyToken, [flex]);
+  if (r === true || r === 'ambiguous') return true;
+  if (fallbackText) {
+    const r2 = replyLine(replyToken, fallbackText, settings());
+    return r2 === true || r2 === 'ambiguous';
+  }
   const s = settings();
   const quota = lineQuota();
   const lines = [
@@ -3502,8 +3578,8 @@ function replyFlex(replyToken, flex) {
     '直接改：傳送「字數 <數字>」「提示詞」'
   ];
   const text = lines.join('\n');
-  const r = replyLine(replyToken, text, s);
-  if (r === true || r === 'ambiguous') return true;
+  const r3 = replyLine(replyToken, text, s);
+  if (r3 === true || r3 === 'ambiguous') return true;
   // 文字版回覆也被拒（token 過期）：推播給擁有者，不要讓面板操作無聲消失。
   if (s.ownerId && pushLine(s.ownerId, text)) { markEventDone(replyToken); return true; }
   return false;
