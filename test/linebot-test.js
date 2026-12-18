@@ -4499,6 +4499,14 @@ t('351. round11: chunked allow list, formatSourceList malformed host, idna strip
   eq(e.sb.hostOf('https://xinhuanet\u180e.com/a'), 'xinhuanet.com', 'idna ignored stripped');
 });
 
+t('352. round12: sameLink query, china simplified exclusion', () => {
+  const e = fresh();
+  eq(e.sb.sameLink('https://a.com/p?id=1', 'https://a.com/p?id=2'), false, 'different id not same');
+  eq(e.sb.sameLink('https://a.com/p?id=1&utm_source=x', 'https://a.com/p?id=1'), true, 'tracking ignored');
+  eq(e.sb.isChinaTopic('中国信托金控宣布股利'), false, 'simplified exclusion');
+  eq(e.sb.isChinaTopic('中国宣布新政策'), true, 'china topic');
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failures.length) {
   console.log('Failures:\n' + failures.map(f => ' - ' + f).join('\n'));
