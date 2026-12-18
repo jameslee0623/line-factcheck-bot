@@ -405,11 +405,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.41', () => {
+t('14. doPost logs Bot version 1.3.42', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.41') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.42') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -967,13 +967,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.41') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.42') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.41') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.42') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -3038,9 +3038,9 @@ t('219. six 4000-char messages: oldest dropped, total stays under the cache limi
     e.sb.handleEvent(groupEv({ userId: 'U2', message: { id: 'm' + i, type: 'text', text: '第' + i + '則' + '長'.repeat(3997) } }));
   }
   const list = JSON.parse(e.cache.get('recent_C1') || '[]');
-  eq(list.length, 5, 'oldest dropped, 5 kept');
-  assert(list[0].id === 'm2', 'oldest kept is m2');
-  assert(list[4].id === 'm6', 'newest kept is m6');
+  eq(list.length, 6, 'all six kept under 60000 cap');
+  assert(list[0].id === 'm1', 'oldest kept is m1');
+  assert(list[5].id === 'm6', 'newest kept is m6');
   assert(!e.logs.some(l => l.indexOf('記最近訊息失敗') !== -1), 'no remember failure');
 });
 
@@ -4469,7 +4469,7 @@ t('348. round9: DM unsend forgets dm_ key; youtube path id wins; hostOf fullwidt
 t('349. round9: grounding title blocked label; denylist slot write/read', () => {
   const e = fresh();
   const out = e.sb.formatSourceList([{ title: 'xinhuanet.com', url: 'https://vertexaisearch.cloud.google.com/x', _blockedLabel: true }]);
-  assert(out.indexOf('【中國官媒／.cn】') !== -1, 'blocked label shown: ' + out);
+  assert(out.indexOf('【中國官媒／.cn，僅供參考】') !== -1, 'blocked label shown: ' + out);
   e.sb.writeDenylist(['bad1.com','bad2.com'], 1, 1, 0);
   eq(e.sb.isDenylisted('https://www.bad1.com/a'), true, 'slot list readable');
   const gen = JSON.parse(e.props.get('DENY_META')).gen;
@@ -4726,6 +4726,24 @@ t('369. round25: soft404 canonical same path kept, wp-login discarded', () => {
     ? resp(302, '', null, 'text/html', { Location: '/wp-login.php?redirect_to=/article' })
     : resp(200, '<html><body><p>' + '請登入會員中心導覽列內容。'.repeat(80) + '</p></body></html>', null, 'text/html; charset=utf-8');
   assert(e2.sb.linkEnrichment('https://example.com/article', e2.sb.settings(), 'x').extra.indexOf('讀取失敗') !== -1, 'wp-login discarded');
+});
+
+t('370. round26: unsent original in same batch is not checked; findRecent hides unsent', () => {
+  const e = fresh(); e.props.set('GEMINI_API_KEY','k'); e.props.set('LINE_CHANNEL_ACCESS_TOKEN','t'); e.props.set('OWNER_USER_ID','Uowner');
+  e.cache.set('unsent:C1:m1','1');
+  e.sb.handleEvent(groupEv({ userId:'U2', message:{ id:'m1', type:'text', text:'查 '+'謠'.repeat(300) } }));
+  eq(e.sb.findRecentMessage('C1','m1', e.sb.settings()), null, 'unsent hidden');
+});
+t('371. round26: stripModelSources variants and prose reasons kept', () => {
+  const e = fresh();
+  assert(e.sb.stripModelSources('結論。\n🔍 資料來源：\n【1】假網站 https://fake.example/a').indexOf('fake.example') === -1, 'emoji heading stripped');
+  const prose = '參考資料：\n1. cdc.gov.tw 指出疫苗有效，這是理由一。\n2. 醫師也這樣說，這是理由二。';
+  assert(e.sb.stripModelSources(prose).indexOf('理由二') !== -1, 'prose reasons kept');
+});
+t('372. round26: scrub IDN/fullwidth bare paths', () => {
+  const e = fresh();
+  const out = e.sb.scrubBodyUrls('見 假新聞.台灣/fake 與 evil．com/fake 與 evil.com./fake', {});
+  assert(out.indexOf('/fake') === -1, 'paths scrubbed: ' + out);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
