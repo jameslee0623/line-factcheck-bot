@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.23';
+const SCRIPT_VERSION = '1.3.24';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -1137,7 +1137,7 @@ function hostMatches(host, domain) {
 function hostOf(url) {
   // 反斜線在瀏覽器裡是路徑分隔符：https://evil.cn\@good.com 的主機是
   // evil.cn，不是 good.com。先正規化再解析，不然 .cn/名單檢查被繞過。
-  const u = String(url || '').toLowerCase().replace(/\\/g, '/');
+  const u = String(url || '').normalize('NFKC').toLowerCase().replace(/\\/g, '/');
   const m = u.match(/^https?:\/\/([^/?#]+)/);
   let host = m ? m[1] : '';
   // userinfo（good.example@evil.com）不是主機名，@ 後面才是；
@@ -1148,6 +1148,8 @@ function hostOf(url) {
   // 全形句點和 %2e 也是點（瀏覽器會正規化）：xinhuanet。com、evil%2ecn。
   // 先轉換再去尾點，不然 evil.cn%2e 變 evil.cn. 繞過 .cn 檢查。
   host = host.replace(/[。．｡]/g, '.').replace(/%2e/g, '.').replace(/\.+$/, '');
+  try { host = decodeURIComponent(host); } catch (e) {}
+  host = host.normalize('NFKC').replace(/\.+$/, '');
   if (host.slice(0, 4) === 'www.') host = host.slice(4);
   return host;
 }
@@ -1159,7 +1161,7 @@ function sourceTier(url) {
   // 官方和學術網域後綴：.gov、.gov.tw、.edu、.edu.tw、.ac.uk 等。
   // .ac. 要在結尾（.ac.加兩碼國別）才算學術網域，
   // 不然 fake.ac.evil.com 這種假網域也會被標成官方來源。
-  if (/\.(gov|edu)$/.test(host) || /\.(gov|edu|ac)\.(tw|uk|au|hk|sg|nz|ca|jp|kr|in|za|my|ph|id|th|vn|br|mx|ar|cl|pe|co|eg|ng|ke|pk|bd|lk|np|mm|kh|la|bn|fj|pg|sb|vu|ws|to|ki|fm|mh|pw|nr|tv)$/.test(host) ||
+  if (/\.(gov|edu)$/.test(host) || /\.(gov|edu|ac)\.(tw|uk|au|hk|sg|nz|ca|jp|kr|in|za|my|ph|id|th|vn|br|mx|ar|cl|pe|co|eg|ng|ke|pk|bd|lk|np|mm|kh|la|bn|fj|pg|sb|vu|ws|to|ki|fm|mh|pw|nr|tv|it|pl|tr|il|sa|qa|ie|gr|pt|cz|ua|at|de|fr|es|nl|be|ch|se|no|dk|fi|hu|ro|bg|hr|sk|si|lt|lv|ee|cy|mt|lu|is|ae|kw|om|bh|jo|lb|iq|af|uz|kz|az|ge|am|by|md|al|mk|me|rs|ba|xk)$/.test(host) ||
       /^(gov|edu|ac)\.(tw|uk|au|hk|sg|nz|ca|jp|kr|in)$/.test(host)) return 1; // .ac.cn/.ac.ir 不算權威，跟 .cn 立場一致
   return 3;
 }
@@ -3174,20 +3176,23 @@ function stripCitationMarkers(text) {
   if (/^（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）$/.test(out)) return '';
   return out;
 }
+function scrubBodyUrls(text, allowedUrls) {
+  return stripModelSources(text)
+    .replace(/\[([^\]]+)\]\(((?:https?:\/\/|www\.)[^)\s]+)\)/gi, function (mm, label, u) { return allowedUrls[u] ? mm : label; })
+    .replace(/https?:\/\/[^\s，。；、）】)]+/gi, function (u) { return allowedUrls[u] ? u : hostOf(u); })
+    .replace(/\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+[^\s，。；、）】)]*/gi, function (u) { return allowedUrls[u] || allowedUrls['https://' + u] ? u : u.replace(/^www\./i, '').split('/')[0]; });
+}
 function attachSources(text, items, limit, showSources, indexMap) {
-  if (!showSources) return stripCitationMarkers(stripModelSources(text));
   items = (items || []).slice(0, limit || (items || []).length);
-  // 沒有真來源時，模型自己編的 [1] 編號和來源清單也要拿掉，不能留著騙人。
-  if (!items.length) return stripCitationMarkers(stripModelSources(text));
+  const allowed0 = {};
+  items.forEach(function (it) { allowed0[it.url] = true; });
+  if (!showSources) return stripCitationMarkers(scrubBodyUrls(text, allowed0));
+  if (!items.length) return stripCitationMarkers(scrubBodyUrls(text, allowed0));
   // 指到清單外的編號（清單 3 則、內文寫 [7]）也要拿掉，不然編號指到空氣。
   // 但 [2024]/[42] 是內容數字不是引用：只處理 1–20 的編號。
   // indexMap：grounding 來源過濾後編號會移位，舊編號要對回新清單位置，
   // 對不到（被過濾掉的來源）的引用拿掉。
-  const allowedUrls = {};
-  items.forEach(function (it) { allowedUrls[it.url] = true; });
-  const scrubbed = stripModelSources(text)
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, function (mm, label, u) { return allowedUrls[u] ? mm : label; })
-    .replace(/https?:\/\/[^\s，。；、）】]+/g, function (u) { return allowedUrls[u] ? u : hostOf(u); });
+const scrubbed = scrubBodyUrls(text, allowed0);
   const body = scrubbed.replace(/[\[［【]\^?([\d０-９,，、\s\-－–—;；\/／~～]+)[\]］】]/g, function (m, nums) {
     const list = citationNums(nums);
     if (!list) return m;
