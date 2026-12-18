@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.34';
+const SCRIPT_VERSION = '1.3.35';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -579,7 +579,12 @@ function savePanelState(ownerId, st) {
 
 function clearPanelState(ownerId) {
   const cur = prop('PANEL_' + ownerId, '');
-  if (cur && cur !== '{}') savePanelState(ownerId, {});
+  if (!cur || cur === '{}') return;
+  try {
+    const st = JSON.parse(cur);
+    if (st.ts && CURRENT_EVENT_TS && CURRENT_EVENT_TS < st.ts - 1000) return; // 舊事件不能清新狀態
+  } catch (e) {}
+  savePanelState(ownerId, {});
 }
 
 function isPanelTrigger(text) {
@@ -612,7 +617,7 @@ function readChunkedJson(base) {
     for (let i = 0; i < (meta.count || 0); i++) text += prop(base + '_' + meta.gen + '_' + i, '');
     try { const o = JSON.parse(text); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (e) {}
     const meta2 = jsonProp(base + '_META', null); // 並行翻槽刪舊片：重讀一次
-    if (meta2 && meta2.gen && meta2.gen !== meta.gen) return readChunkedJson(base);
+    if (!meta2 || (meta2.gen && meta2.gen !== meta.gen)) return readChunkedJson(base);
     return {};
   }
   const n = parseInt(prop(base + '_CHUNKS', '0'), 10) || 0;
@@ -1203,7 +1208,7 @@ function linkEnrichment(url, s, messageText) {
     }
     if (yt.transcript) return { extra: '\n\nYouTube 影片標題：' + (yt.title || '') + (yt.description ? '\n簡介：' + safeSlice(yt.description, 1000) : '') + '\n字幕：\n' + safeSlice(yt.transcript, 4000), searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
     if (!yt.title && !yt.description && !yt.transcript) {
-      const bare2 = removeUrl(messageText || '', url).replace(/[\s。！？；：、，.!?;:「」『』【】()（）…]/g, '').length === 0;
+      const bare2 = removeUrl(messageText || '', url).replace(/[\s。！？；：、，.!?;:「」『』【】()（）…👍]/g, '').length === 0;
       if (bare2) return { extra: '', searchText: '', failed: true };
       return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片內容。）', searchText: '' };
     }
@@ -1319,8 +1324,8 @@ function isChinaTopic(text) {
   // 先拿掉台灣本地同名詞：香港腳、中國信託、中國醫藥大學、上海商銀、
   // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
   const t = String(text || '')
-    .replace(/Chinese New Year|Chinese Taipei|中國廣播公司|大陸工程|香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|中國功夫|中國時報|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|大陸漂移|中美洲|重慶小麵|澳門蛋撻|中国广播公司|大陆工程|香港脚|香港奶茶|中国信托|中国医药大学|中国文化大学|中国科技大学|中国国民党|中国钢铁|中国人寿|中国菜|中国结|中国功夫|中国时报|北京烤鸭|上海生煎包|上海商业储蓄银行|上海商银|大陆妹|大陆冷气|大陆法系|大陆漂移|中美洲|重庆小面|澳门蛋挞|China Airlines/gi, '');
-  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|廣州|广州|杭州|成都|重慶|重庆|南京|天津|西安|抖音|微信|支付寶|支付宝|小紅書|小红书|百度|騰訊|腾讯|廈門|廣東|微博|共軍|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|新華社|新华社|人民日報|人民日报|央視|央视|中新社|環球時報|环球时报|環球網|环球网|文匯報|文汇报|大公報|大公报|中國日報|中国日报|WeChat|Xinhua|CCTV|CGTN|Huawei|TikTok|\bPRC\b|mainland China|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军|中華人民共和國|中华人民共和国|港府|對岸|对岸|陸方|陆方|台灣海峽|台湾海峡|厦门|广东|国台办|一国两制|共军|共机|港版国安法|\bChina\b|\bChinese\b|\bCCP\b|\bBeijing\b|\bShanghai\b|\bHong Kong\b|\bMacau\b|\bXinjiang\b|\bTibet\b|\bTaiwan Strait\b/i.test(t);
+    .replace(/Chinese New Year|Chinese Taipei|中國廣播公司|大陸工程|香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|中國功夫|中國時報|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|大陸漂移|中美洲|重慶小麵|澳門蛋撻|歐洲大陸|美洲大陸|非洲大陸|澳洲大陸|大陸型氣候|中国广播公司|大陆工程|香港脚|香港奶茶|中国信托|中国医药大学|中国文化大学|中国科技大学|中国国民党|中国钢铁|中国人寿|中国菜|中国结|中国功夫|中国时报|北京烤鸭|上海生煎包|上海商业储蓄银行|上海商银|大陆妹|大陆冷气|大陆法系|大陆漂移|中美洲|重庆小面|澳门蛋挞|China Airlines/gi, '');
+  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|廣州|广州|杭州|成都|重慶|重庆|南京|天津|西安|抖音|微信|支付寶|支付宝|小紅書|小红书|百度|騰訊|腾讯|廈門|廣東|微博|共軍|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|新華社|新华社|人民日報|人民日报|央視|央视|中新社|環球時報|环球时报|環球網|环球网|文匯報|文汇报|大公報|大公报|中國日報|中国日报|WeChat|Xinhua|CCTV新聞|CCTV中文|CGTN|Huawei|TikTok|\bPRC\b|mainland China|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军|中華人民共和國|中华人民共和国|港府|對岸|对岸|陸方|陆方|台灣海峽|台湾海峡|厦门|广东|国台办|一国两制|共军|共机|港版国安法|\bChina\b|Chinese (government|media|state|officials|army|military)|\bCCP\b|\bBeijing\b|\bShanghai\b|\bHong Kong\b|\bMacau\b|\bXinjiang\b|\bTibet\b|\bTaiwan Strait\b/i.test(t);
 }
 function isBlockedSource(url) {
   const host = hostOf(url);
@@ -2195,7 +2200,7 @@ function handleEventInner(ev) {
       // 拒絕要放在查詢中提示前面：拒絕是馬上能回的，不用先推一則「查詢中」。
       const qUrl = firstReadableUrl(target.text);
       const qWords = stripTrigger(text, s.triggers).replace(/^(查核|查詢)(這個|一下|這則|這篇)?\s*/, '').trim();
-      if (qUrl && isVideoUrl(qUrl) && !isYouTubeUrl(qUrl) && removeUrl(target.text, qUrl).trim() === '' && !qWords) {
+      if (qUrl && isVideoUrl(qUrl) && !isYouTubeUrl(qUrl) && removeUrl(target.text, qUrl).replace(/[\s。！？；：、，.!?;:「」『』【】()（）…👍]/g, '') === '' && !qWords) {
         replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
         return;
       }
@@ -2272,7 +2277,7 @@ function handleEventInner(ev) {
     let searchText = question;
     const linkUrl = firstReadableUrl(q);
     // 訊息裡只有一個非 YouTube 的影片連結：內容下載不到，直接說不支援，不用模型猜
-    if (linkUrl && isVideoUrl(linkUrl) && !isYouTubeUrl(linkUrl) && removeUrl(question, linkUrl).trim() === '') {
+    if (linkUrl && isVideoUrl(linkUrl) && !isYouTubeUrl(linkUrl) && removeUrl(question, linkUrl).replace(/[\s。！？；：、，.!?;:「」『』【】()（）…👍]/g, '') === '') {
       replyLine(token, '這個平台的影片無法查核，只支援 YouTube。', s);
       return;
     }
@@ -2400,7 +2405,11 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   // 長文字先看字數：轉發的長謠言就算裡面夾了一個影片連結，也要自動查核
   // （查文字本身，影片內容讀不到會在問題裡明講）。以前只看第一個網址，
   // 一個 Facebook 影片連結就能讓整段長謠言不查。
-  if (text.length >= s.autoMinChars) return true;
+  if (text.length >= s.autoMinChars) {
+    const noUrls = text.replace(/https?：\/\/[^\s]+/gi, '').replace(/https?:\/\/[^\s]+/gi, '').trim();
+    if (noUrls.length >= 20) return true;
+    // 裸長連結走下面連結判斷，不要因為網址長就自動查
+  }
   // 短訊息：有連結才查；影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
   const urls = text.replace(/https?：\/\//gi, function (m) { return m.replace('：', ':'); }).match(/https?:\/\/[^\s]+/gi) || [];
   for (let i = 0; i < urls.length; i++) {
@@ -3008,7 +3017,9 @@ function drainPendingNotices(ownerId) {
   let pending = pendingNotices().filter(function (n) { return Date.now() - (n.ts || 0) < 7 * 86400000 && (n.ts || 0) <= Date.now(); });
   if (!pending.length) { if (prop('MONTHLY_NOTICE_PENDING', '')) safeSetProp('MONTHLY_NOTICE_PENDING', '[]'); return; }
   const failed = [];
-  pending.forEach(function (n) { if (!pushLine(ownerId, n.text)) failed.push(n); });
+  const batch = pending.slice(0, 2);
+  batch.forEach(function (n) { if (!pushLine(ownerId, n.text)) failed.push(n); });
+  pending.slice(2).forEach(function (n) { failed.push(n); });
   // 推完才寫回失敗的 + 期間新進來的，鎖裡合併避免蓋掉
   withLock(function () {
     const cur = pendingNotices().filter(function (n) {
@@ -3321,6 +3332,8 @@ function watchdogAlert(ownerId, message, kind) {
 
 function watchdogCheck() {
   ensureMonthlyTrigger();
+  const lastMonthly = Date.parse(prop('MONTHLY_LAST_RUN', '') || '');
+  if (lastMonthly && Date.now() - lastMonthly > 35 * 86400000) monthlyModelCheck(); // 漏跑補跑
   const s = settings();
   const key = propTrim('GEMINI_API_KEY', '');
   if (!key) {
@@ -3728,9 +3741,9 @@ function askGemini(question, media, s, searchQuery) {
     (items || []).forEach(function (it, i) {
       // grounding 標題裡的網域才是真來源（url 是 Google 轉址）：全部網域
       // 形式都要查，含 punycode/中文 TLD/尾點，只查第一個 ASCII 會被繞過。
-      const titleDomains = ((it.title || '').toLowerCase().match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) || [])
+      const titleDomains = (((it.title || '').normalize('NFKC').replace(/[。．｡]/g, '.')).toLowerCase().match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) || [])
         .filter(function (d) { return (/\.[a-z]{2,}$/.test(d) || /\.xn--[a-z0-9-]+$/.test(d)) && !/^\d+(\.\d+)+$/.test(d); });
-      ((it.title || '').match(/[a-z0-9\u4e00-\u9fff-]+\.(?:中国|中國)/gi) || []).forEach(function (d) { titleDomains.push(d.toLowerCase()); });
+      (((it.title || '').normalize('NFKC').replace(/[。．｡]/g, '.')).match(/[a-z0-9\u4e00-\u9fff-]+\.(?:中国|中國)/gi) || []).forEach(function (d) { titleDomains.push(d.toLowerCase()); });
       const titleBlocked = titleDomains.some(function (d) { return isBlockedSource('https://' + d); });
       if (isDenylisted(it.url) || titleDomains.some(function (d) { return isDenylisted('https://' + d); })) { filteredCount++; return; }
       if (!isChinaTopic(question.slice(0, 2000)) && !isChinaTopic(queryText.slice(0, 2000)) &&
