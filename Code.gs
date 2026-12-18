@@ -707,7 +707,23 @@ function setAllAllowedInner(groupId, on) {
 // 抓不到就回空字串，改用原本的連結查核。
 function fetchLinkText(url) {
   try {
-    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+    // 使用者給的任意網址：擋掉本機/內網/雲端 metadata 主機和帶帳密的網址，
+    // 不然機器人變成別人的一鍵動作連結執行器和讀取代理。
+    const host = hostOf(url);
+    if (!host || host === 'localhost' || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.slice(-6) === '.local' ||
+        host === 'metadata.google.internal') {
+      console.log('連結主機不允許抓取：' + host);
+      return '';
+    }
+    if (/^https?:\/\/[^/?#]*@/.test(url)) {
+      console.log('連結帶帳號密碼，不抓取');
+      return '';
+    }
+    const res = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true, followRedirects: true,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LINEFactCheckBot/1.0)' }
+    });
     if (res.getResponseCode() !== 200) return '';
     // 只讀文字型內容：PDF、圖片、壓縮檔的位元組解出來是亂碼，
     // 拿去給模型當文章內文只會得到猜的答案。標頭缺了就照舊試著讀。
@@ -732,23 +748,44 @@ function fetchLinkText(url) {
       console.log('連結不是文字內容（' + ctype + '），不讀內文：' + url);
       return '';
     }
+    if (!ctype) {
+      // 沒標 Content-Type 的 PDF/圖片/壓縮檔解出來是亂碼：看檔頭魔術字節。
+      try {
+        const head = res.getContent().slice(0, 8);
+        const magic = head.map(function (b) { return String.fromCharCode(b & 0xff); }).join('');
+        if (magic.indexOf('%PDF') === 0 || magic.indexOf('\x89PNG') === 0 ||
+            magic.indexOf('\xff\xd8\xff') === 0 || magic.indexOf('PK\x03\x04') === 0 ||
+            magic.indexOf('GIF8') === 0) {
+          console.log('連結沒標型別但檔頭是二進位，不讀內文：' + url);
+          return '';
+        }
+      } catch (e) {}
+    }
     // 內容大小設上限：超大頁面整份送去濃縮會吃光備用模型額度還可能逾時。
     // 10 萬字大約是 50 頁文章，摘要看得到全文重點；再長的尾巴捨棄。
     // 編碼：標頭有寫 charset 就照它解；沒寫又解出一堆替代字元（�）時，
     // 多半是只在 meta 宣告 Big5 的舊台灣網站，改用 Big5 再解一次。
-    const charsetMatch = ctype.match(/charset=([a-z0-9_-]+)/);
+    const charsetMatch = ctype.match(/charset="?([a-z0-9_-]+)"?/);
     let html = '';
     try {
-      html = (charsetMatch ? res.getContentText(charsetMatch[1]) : res.getContentText()).slice(0, 500000);
+      html = charsetMatch ? res.getContentText(charsetMatch[1]) : res.getContentText();
     } catch (e) {
       // 不支援的 charset（shift_jis 寫法等）會丟例外：退回預設解法，
       // 不要讓整篇文章因為編碼標籤讀不到。
-      html = res.getContentText().slice(0, 500000);
+      html = res.getContentText();
     }
-    if (!charsetMatch && (html.match(/\uFFFD/g) || []).length > 20) {
-      try { html = res.getContentText('Big5').slice(0, 500000); } catch (e) { /* 解不了就用原本的 */ }
+    // 替代字元很多表示解錯編碼（標頭寫錯或沒寫）：試 Big5，留替代字元少的那份。
+    const badCount = (html.match(/\uFFFD/g) || []).length;
+    if (badCount > 20) {
+      try {
+        const big5 = res.getContentText('Big5');
+        if ((big5.match(/\uFFFD/g) || []).length < badCount) html = big5;
+      } catch (e) { /* 解不了就用原本的 */ }
     }
-    html = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ');
+    // 先拿掉 script/style 再切長度：先切的話，script 很多的頁面
+    // 500k 全是程式碼，文章正文被切在外面，只剩導覽列文字。
+    html = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ').slice(0, 500000);
     let text = html.replace(/<[^>]+>/g, ' ');
     // HTML entity 一次解完（單次掃描）：分開 replace 會把 &amp;lt; 解兩次
     // 變成 <，數字 entity（&#39;、&#x27;、中文 &#20013;）以前也沒解。
@@ -818,9 +855,14 @@ function fetchYouTubeTranscript(url) {
     return { transcript: '', title: title, description: desc, transcriptUnknown: true, unavailable: true };
   }
   const track = pickCaptionTrack(tracks);
-  if (!track) return { transcript: '', title: title, description: desc };
+  if (!track) {
+    // playabilityStatus 整個不見是異常回應：字幕狀態是「讀不到」，
+    // 不能斷言「沒有字幕」。
+    if (!playStatus) return { transcript: '', title: title, description: desc, transcriptUnknown: true };
+    return { transcript: '', title: title, description: desc };
+  }
   try {
-    const capUrl = track.baseUrl + (track.baseUrl.indexOf('?') === -1 ? '?fmt=json3' : '&fmt=json3');
+    const capUrl = track.baseUrl.replace(/([?&])fmt=[^&]*/, '$1fmt=json3') + (track.baseUrl.indexOf('fmt=') === -1 ? (track.baseUrl.indexOf('?') === -1 ? '?fmt=json3' : '&fmt=json3') : '');
     const cap = UrlFetchApp.fetch(capUrl, { muteHttpExceptions: true });
     if (cap.getResponseCode() !== 200) {
       console.log('YouTube 字幕下載失敗，狀態碼：' + cap.getResponseCode());
@@ -834,7 +876,7 @@ function fetchYouTubeTranscript(url) {
     });
     // 字幕跟文章內文一樣設上限：幾小時的影片字幕幾十萬字，整份送去濃縮
     // 會爆備用模型 context，失敗後只剩開頭 500 字、尾巴全丟。
-    const text = safeSlice(parts.join('').replace(/\s+/g, ' ').trim(), 100000);
+    const text = safeSlice(parts.join(' ').replace(/\s+/g, ' ').trim(), 100000);
     // 字幕軌有、檔案也下載了，內容卻是空的：是讀不到，不是沒有字幕。
     if (!text) return { transcript: '', title: title, description: desc, transcriptUnknown: true };
     return { transcript: text, title: title, description: desc };
@@ -856,7 +898,8 @@ function pickCaptionTrack(tracks) {
   function score(t) {
     const lang = (t.languageCode || '').toLowerCase();
     let sc = 0;
-    if (/^(zh|cmn|yue)/.test(lang)) sc += 100;
+    if (/^(zh|cmn)/.test(lang)) sc += 100;
+    else if (/^yue/.test(lang)) sc += 70; // 粵語字幕對台灣長輩不如國語繁體
     else if (lang.indexOf('en') === 0) sc += 50;
     if (/hant|-tw|-hk|-mo/.test(lang)) sc += 20;
     if (t.kind !== 'asr') sc += 30; // 人工字幕準確度優先於繁簡
@@ -890,20 +933,20 @@ function linkEnrichment(url, s, messageText) {
       // 讀不到和沒有字幕是兩回事。訊息只有連結時，呼叫端直接回「讀不到」；
       // 有使用者文字時，把失敗寫進 extra，讓模型只查核文字，不要猜影片內容。
       // 這裡的 bare 用「去掉連結後完全沒字」來算：中文問句很短（「這個說法是真的嗎」才 8 個字），不能用 10 字門檻。
-      const bare = (messageText || '').replace(url, '').trim().length === 0;
+      const bare = (messageText || '').replace(url, '').replace(/[\s。！？；：、，.!?;:]/g, '').length === 0;
       if (bare) return { extra: '', searchText: '', failed: true };
       return { extra: '\n\n（YouTube 影片內容讀取失敗：拿不到標題和字幕，請不要猜影片有沒有字幕或說了什麼。）', searchText: '' };
     }
-    if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + yt.transcript.slice(0, 4000), searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
+    if (yt.transcript) return { extra: '\n\nYouTube 影片字幕：\n' + safeSlice(yt.transcript, 4000), searchText: (yt.title ? yt.title + ' ' : '') + yt.transcript };
     if (yt.transcriptUnknown) {
       // 字幕讀不到（InnerTube 或字幕下載失敗）：只能看標題，不要說「沒有字幕」。
       let extra = '\n\nYouTube 影片標題：' + yt.title + (yt.unavailable ? '（影片無法播放或已下架，只能看標題）' : '（字幕讀取失敗，只能看標題）');
-      if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
+      if (yt.description) extra += '\n簡介：' + safeSlice(yt.description, 1000);
       // 搜尋帶簡介：只搜標題常常搜不到影片主張的重點。
       return { extra: extra, searchText: ((yt.title || '') + ' ' + (yt.description || '')).trim() };
     }
     let extra = '\n\nYouTube 影片標題：' + yt.title + '（沒有字幕，只能看標題和簡介）';
-    if (yt.description) extra += '\n簡介：' + yt.description.slice(0, 1000);
+    if (yt.description) extra += '\n簡介：' + safeSlice(yt.description, 1000);
     return { extra: extra, searchText: ((yt.title || '') + ' ' + (yt.description || '')).trim() };
   }
   // 非 YouTube 影片連結：內容下載不到，只查核使用者打的文字，不要讓模型猜影片內容。
@@ -916,8 +959,13 @@ function linkEnrichment(url, s, messageText) {
   // 登入牆/同意頁（Facebook、Instagram 貼文常回 200 的登入頁）：抓到的
   // 不是文章，是「請登入」樣板，拿去當內文只會得到自信的錯誤查核。
   // 短文 + 登入字眼就當讀取失敗，走下面的警告路。
+  // 登入牆要像登入牆：短 + 登入字眼 + 註冊/忘記密碼。只提 facebook
+  // 不算——講登入詐騙的短新聞會同時有登入和 facebook，不能誤殺。
   if (page && page.length < 800 && /(log ?in|sign ?in|登入)/i.test(page) &&
-      /(create (an )?account|sign ?up|註冊|忘記密碼|forgot|facebook|instagram)/i.test(page)) page = '';
+      /(create (an )?account|sign ?up|註冊|忘記密碼|forgot (your )?password)/i.test(page)) page = '';
+  // 機器人驗證/同意牆（Cloudflare、cookie 同意、付費牆）回 200 也不是文章。
+  if (page && page.length < 2000 &&
+      /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人)/i.test(page)) page = '';
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
@@ -925,7 +973,7 @@ function linkEnrichment(url, s, messageText) {
   }
   // 內文就是搜尋問題（不管訊息裡有沒有加自己的話——YouTube 也是這樣）；
   // extra 只放前 4000 字給 Flash 看，searchText 放全文，摘要再去搜。
-  return { extra: '\n\n連結內文：\n' + page.slice(0, 4000), searchText: page };
+  return { extra: '\n\n連結內文：\n' + safeSlice(page, 4000), searchText: page };
 }
 
 // 每次搜尋拿幾個結果：10 個是 Exa 基本價含的上限，模型可以交叉比對；
@@ -1665,7 +1713,7 @@ function handleEventInner(ev) {
           return;
         }
         const imgQ = userWords ? '請查核這張圖片裡的內容。使用者問：' + userWords : '請查核這張圖片裡的內容。';
-        const imgAnswer = askGemini(imgQ, { mimeType: 'image/jpeg', data: img.data }, s);
+        const imgAnswer = askGemini(imgQ, { mimeType: img.mimeType || 'image/jpeg', data: img.data }, s);
         if (imgAnswer) replyOrPush(token, imgAnswer, s, isGroup ? groupId : src.userId);
         return;
       }
@@ -1720,6 +1768,11 @@ function handleEventInner(ev) {
     }
     if (le.extra) q = q + le.extra;
     if (le.searchText) searchText = le.searchText;
+    // 只讀第一個連結：有第二個連結要明講，不然模型會猜第二篇的內容。
+    if (linkUrl) {
+      const rest = question.replace(linkUrl, ' ');
+      if (firstUrl(rest)) q = q + '\n\n（訊息裡有第二個連結，機器人只讀了第一個，請不要猜第二個連結的內容。）';
+    }
 
     // 連結讀完後還要等 Gemini 回答，把 1:1 讀取動畫再叫一次免得消失。
     // 群組不重推：「查詢中」推播按成員數計額度，推第二次買不到任何東西。
@@ -1745,7 +1798,7 @@ function handleEventInner(ev) {
       replyOrPush(token, img.reason === 'tooBig' ? '圖片太大，無法查核。' : '圖片下載失敗，請再傳一次。', s, isGroup ? groupId : src.userId);
       return;
     }
-    const answer = askGemini('請查核這張圖片裡的內容。', { mimeType: 'image/jpeg', data: img.data }, s);
+    const answer = askGemini('請查核這張圖片裡的內容。', { mimeType: img.mimeType || 'image/jpeg', data: img.data }, s);
     if (answer) replyOrPush(token, answer, s, isGroup ? groupId : src.userId);
     return;
   }
@@ -3157,7 +3210,12 @@ function downloadLineImage(messageId) {
     const bytes = res.getContent();
     if (!bytes.length) return { ok: false, reason: 'failed' }; // 0 bytes 送去 Gemini 只會得到看不懂的 400
     if (bytes.length > VIDEO_MAX_BYTES) return { ok: false, reason: 'tooBig' };
-    return { ok: true, data: Utilities.base64Encode(bytes) };
+    // 圖片型別看檔頭，不要一律標 image/jpeg（PNG/WebP 標錯可能被拒）。
+    let mimeType = 'image/jpeg';
+    if (bytes[0] === -119 && bytes[1] === 80) mimeType = 'image/png';
+    else if (bytes[0] === 71 && bytes[1] === 73) mimeType = 'image/gif';
+    else if (bytes.length > 12 && bytes[8] === 87 && bytes[9] === 69) mimeType = 'image/webp';
+    return { ok: true, data: Utilities.base64Encode(bytes), mimeType: mimeType };
   } catch (err) {
     console.log('下載圖片失敗: ' + err);
     return { ok: false, reason: 'failed' };
@@ -3182,6 +3240,7 @@ function downloadLineVideo(messageId) {
           headers: { Authorization: 'Bearer ' + token },
           muteHttpExceptions: true
         });
+        if (st.getResponseCode() !== 200) return { ok: false, reason: 'failed' };
         let status = '';
         try { status = JSON.parse(st.getContentText()).status || ''; } catch (e) { status = ''; }
         if (status === 'succeeded') break;
@@ -3201,12 +3260,17 @@ function downloadLineVideo(messageId) {
     let mimeType = 'video/mp4';
     try {
       const h = res.getHeaders() || {};
-      // 只要型別本身，參數（codecs=...）不要原樣送給 Gemini。
-      mimeType = String(h['Content-Type'] || h['content-type'] || 'video/mp4').split(';')[0].trim() || 'video/mp4';
+      // 只要型別本身，參數（codecs=...）不要原樣送給 Gemini；
+      // 不是 video/* 的標頭（octet-stream、錯誤頁）不要轉送，退回 mp4。
+      const ct = String(h['Content-Type'] || h['content-type'] || '').split(';')[0].trim().toLowerCase();
+      if (ct.indexOf('video/') === 0) mimeType = ct;
     } catch (e) { mimeType = 'video/mp4'; }
     return { ok: true, data: Utilities.base64Encode(bytes), mimeType: mimeType };
   } catch (err) {
     console.log('下載影片失敗: ' + err);
+    // 超過 Apps Script 回應上限的影片 fetch 會直接丟例外：那是太大，
+    // 不是下載失敗，不要叫使用者重傳同一支大影片。
+    if (/too large|exceeds|size limit/i.test(String(err))) return { ok: false, reason: 'tooBig' };
     return { ok: false, reason: 'failed' };
   }
 }
@@ -3227,8 +3291,7 @@ function checkVideo(token, messageId, pushTo, s, question) {
     return;
   }
   const answer = askGemini(question || '請查核這段影片裡的內容。', { mimeType: dl.mimeType, data: dl.data }, s);
-  if (!answer) return;
-  replyOrPush(token, answer, s, pushTo);
+  replyOrPush(token, answer || '查核服務這次沒有產生回答，晚點再試一次。', s, pushTo);
 }
 
 function replyMessages(replyToken, messages) {

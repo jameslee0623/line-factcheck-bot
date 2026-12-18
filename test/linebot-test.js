@@ -53,6 +53,7 @@ function fresh() {
     groupName: '家族長輩群',
     memberName: '爸爸',
     ytPlayer: {
+      playabilityStatus: { status: 'OK' },
       videoDetails: { title: '測試影片：每天吃大蒜可以治百病', shortDescription: '測試影片簡介', lengthSeconds: '120' },
       captions: { playerCaptionsTracklistRenderer: { captionTracks: [
         { baseUrl: 'https://example.com/cap-en', languageCode: 'en' },
@@ -1959,7 +1960,7 @@ t('138. YouTube link in a group auto-checks the transcript', () => {
   eq(e.replies.length, 1, 'auto-checked in group');
   assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answer: ' + replyTexts(e)[0]);
   const q = geminiQuestion(e);
-  assert(q.indexOf('每天吃大蒜可以治百病') !== -1, 'transcript in question: ' + q);
+  assert(q.indexOf('每天吃大蒜 可以治百病') !== -1, 'transcript in question: ' + q);
   eq(exaCalls(e).length, 1, 'Exa searched once');
   assert(JSON.parse(exaCalls(e)[0].opts.payload).query.indexOf('測試影片') !== -1, 'Exa searched the title');
 });
@@ -1969,7 +1970,7 @@ t('139. YouTube video without captions checks the title and description', () => 
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
-  e.state.ytPlayer = { videoDetails: { title: '測試影片：每天吃大蒜可以治百病', shortDescription: '測試影片簡介', lengthSeconds: '120' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } } };
+  e.state.ytPlayer = { playabilityStatus: { status: 'OK' }, videoDetails: { title: '測試影片：每天吃大蒜可以治百病', shortDescription: '測試影片簡介', lengthSeconds: '120' }, captions: { playerCaptionsTracklistRenderer: { captionTracks: [] } } };
   e.sb.handleEvent(msgEv({ text: 'https://youtu.be/dQw4w9WgXcQ' }));
   assert(replyTexts(e)[0].indexOf('查核答案') !== -1, 'answer: ' + replyTexts(e)[0]);
   const q = geminiQuestion(e);
