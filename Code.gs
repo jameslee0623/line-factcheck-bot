@@ -33,7 +33,7 @@
  *   EXA_API_KEY               — Exa 免費搜尋金鑰（exa.ai 申請，每月 $10 額度不用信用卡）；沒設就照原本方式回答
  *   EXA                        — 1=即時搜尋開，0=關（預設 1；沒設 EXA_API_KEY 時就算開也不會搜尋）
  *   SHOW_CHECKING              — 1=群組查核前推「查詢中... 請稍候」（推播按成員數計額度，預設 0）；1:1 一律顯示免費讀取動畫，不用開關
- *   DENY_<n>                  — 不可靠來源名單（機器人自己寫，每格 9KB 上限所以切成多格）
+ *   DENY_<n>                  — 不可靠來源名單（機器人自己寫，每格 8000 字切成多格）
  *   DENY_COUNT                — 名單有幾格（機器人自己寫）
  *   DENY_META                 — 名單完整性資料（格數/長度/雜湊/各來源數量，機器人自己寫）
  *   LISTS_UPDATED             — 名單最後更新日期（機器人自己寫）
@@ -72,15 +72,16 @@
  * === 觸發條件 ===
  *   群組：訊息開頭是手動觸發詞（查 / ?fact / ?check…），或 @ 提到機器人，
  *         或內含網址（YouTube 連結會自動查字幕，其他影片連結不自動觸發），或純文字超過字數下限；
- *         自動查核只對面板裡勾選的人生效，手動觸發任何人都可以用。
+ *         自動查核預設對所有人生效（面板可限制名單），手動觸發任何人都可以用。
  *   1:1 私聊：任何文字都回（方便測試）；有字圖片和影片也可以。
  *   設定面板：1:1 傳送「設定」「setting」「settings」（整則訊息只有這幾個字），只有擁有者可以用。
  *   影片檔案可以查（14MB 以下，大約 45 秒的 720p 影片）；影片連結只查 YouTube（抓字幕稿），其他平台不查。
  *
  * === 設定檢查 ===
  *   部署網址後面加 ?setup，就看到每一項設定是正常還是有問題
- *   （LINE 權杖、webhook、排程、守望者最後回報、Gemini 金鑰、Exa、
- *   Healthchecks、webhook 密鑰）。只顯示狀態，不顯示金鑰；部署存在
+ *   （部署、LINE 權杖、webhook、排程、守望者最後回報、Gemini 金鑰、Exa、
+ *   Healthchecks、webhook 密鑰、擁有者、LINE 後台提醒）。只顯示狀態，
+ *   不顯示金鑰；這一頁不用登入就能開，不要公開分享部署網址。部署存在
  *   就能開，不用先接好 LINE。但部署本身還沒建立時也打不開——
  *   建立 LINE 帳號、Google Cloud 專案、發佈同意畫面那幾步，
  *   還是要照 README 走。
@@ -90,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.18';
+const SCRIPT_VERSION = '1.3.19';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -403,9 +404,9 @@ function setupPage() {
   } else if (!propTrim('EXA_API_KEY', '')) {
     row('Exa 搜尋', 'warn', '未設定（查核改用 Google 搜尋，仍可回答）');
   } else if (setupExaCachedResult() !== null) {
-    // 10 分鐘內測過就不要再花一次搜尋額度：這頁沒上鎖，
+    // 測過就不要再花搜尋額度（成功快取 6 小時）：這頁沒上鎖，
     // 有人一直重新整理會把 Exa 免費額度燒光。失敗結果也快取。
-    if (setupExaCachedResult() === '1') row('Exa 搜尋', 'ok', '有效（10 分鐘內測過）');
+    if (setupExaCachedResult() === '1') row('Exa 搜尋', 'ok', '有效（6 小時內測過）');
     else row('Exa 搜尋', 'bad', '無效或連不上（10 分鐘內測過；查核改用 Google 搜尋）');
   } else {
     try {
@@ -416,7 +417,7 @@ function setupPage() {
         muteHttpExceptions: true
       });
       const exaOk = exa.getResponseCode() === 200;
-      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(propTrim('EXA_API_KEY', '')) + (exaOk ? ':1' : ':0'), 600); } catch (e) {}
+      try { CacheService.getScriptCache().put('setup_exa_ok', keyFingerprint(propTrim('EXA_API_KEY', '')) + (exaOk ? ':1' : ':0'), exaOk ? 21600 : 600); } catch (e) {}
       if (exaOk) {
         row('Exa 搜尋', 'ok', '有效');
       } else {
@@ -1537,8 +1538,7 @@ function exaSearch(query, s) {
       const dedupeKey = hostOf(r.url) + urlPath(r.url).toLowerCase().replace(/\/(amp|amp\.html?)$/, '').replace(/^\/amp\//, '/').replace(/\/$/, '') + '?' + query;
       const highlights = (Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '')).trim();
-      const bodyText = (typeof r.text === 'string' ? r.text : '').replace(/\s+/g, ' ').trim();
-      const content = safeSlice(highlights.length >= 100 || highlights.length >= bodyText.length ? highlights : bodyText, 500); // highlights 是跟問題相關的摘錄，夠長就優先；太短才用內文
+      const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/\s+/g, ' ').trim(), 500); // highlights 是跟問題相關的摘錄，優先於文章開頭
       const title = safeSlice((typeof r.title === 'string' ? r.title : '').replace(/\s+/g, ' ').trim(), 200);
       if (!title && !content) return;
       const item = { title: title, url: String(r.url), content: content };
@@ -2149,7 +2149,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (text === '群組') {
     clearPanelState(userId);
-    replyFlex(token, groupListFlex(s));
+    replyFlex(token, groupListFlex(s), '卡片打不開，無法選擇群組。請傳送「設定」再試一次。');
     return true;
   }
   if (text === '提示詞') {
@@ -2256,6 +2256,7 @@ function handlePostback(ev) {
   const pbKey = 'pb:' + userId + ':' + data;
   if (cache.get(pbKey)) return;
   cache.put(pbKey, '1', 2); // 只擋連點兩下；10 秒會擋住正常來回操作（回設定、切回來）
+  if (['home','toggle','num','prompt','triggers','groups','group','user','all'].indexOf(p[1]) === -1) return;
   // 按了按鈕就表示換操作了，取消進行中的文字輸入
   clearPanelState(userId);
 
@@ -2488,6 +2489,7 @@ function groupListFlex(s, offset) {
   const names = jsonProp('GROUP_NAMES', {});
   const ids = Object.keys(names);
   offset = Math.max(0, parseInt(offset, 10) || 0);
+  if (offset >= ids.length && ids.length) offset = Math.floor((ids.length - 1) / 30) * 30;
   // Flex 卡片有大小上限：一頁 30 個，超過用下一頁按鈕，不要讓後面的群組永遠選不到。
   const shown = ids.slice(offset, offset + 30);
   const rows = shown.map(function (gid) {
@@ -2510,6 +2512,7 @@ function memberFlex(groupId, s, offset, groupOffset) {
   const members = jsonProp('GROUP_MEMBERS_' + groupId, {});
   const ids = Object.keys(members);
   offset = Math.max(0, parseInt(offset, 10) || 0);
+  if (offset >= ids.length && ids.length) offset = Math.floor((ids.length - 1) / 40) * 40;
   const shown = ids.slice(offset, offset + 40);
   // 同名成員加 id 尾碼分辨，不然會切錯人。
   const nameCounts = {};
@@ -3190,6 +3193,7 @@ function askGemini(question, media, s, searchQuery) {
   // 結果編號 1、2、3… 和回答裡的 [1]、[2] 對上，機器人最後自己附來源清單。
   let q = question;
   let searched = false;
+  let allFiltered = false;
   let searchItems = [];
   let queryText = '';
   let rawText = '';
@@ -3200,7 +3204,13 @@ function askGemini(question, media, s, searchQuery) {
   } else if (media && searchQuery && s.exa) {
     queryText = searchQuery;
   } else if (!media && searchQuery) {
-    rawText = searchQuery.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+    rawText = searchQuery;
+    for (let guard = 0; guard < 5; guard++) {
+      const u = firstUrl(rawText);
+      if (!u) break;
+      rawText = rawText.replace(u, ' ');
+    }
+    rawText = rawText.replace(/\s+/g, ' ').trim();
     if (s.exa) queryText = rawText;
     // 只有裸連結、內文又讀不到時，rawText 是空的、完全不搜尋，
     // 回答就沒有任何即時來源。拿網址路徑裡的標題字去搜，至少有線索。
@@ -3247,6 +3257,7 @@ function askGemini(question, media, s, searchQuery) {
     const maxSrc = s.maxSources || SEARCH_MAX_RESULTS;
     if (searchItems.length > maxSrc) searchItems = searchItems.slice(0, maxSrc);
     if (!searchItems.length && searched) {
+      allFiltered = true;
       q = question + '\n\n（即時搜尋的結果全部被過濾掉了，沒有可用來源。請明說證據不足，不要假裝查過。）';
     }
     if (searchItems.length) {
@@ -3286,7 +3297,8 @@ function askGemini(question, media, s, searchQuery) {
     return { items: kept, indexMap: indexMap };
   }
   function finishAnswer(text, items, indexMap) {
-    const out = attachSources(text, items, s.maxSources, s.showSources, indexMap);
+    let out = attachSources(text, items, s.maxSources, s.showSources, indexMap);
+    if (allFiltered && out && out.indexOf('證據不足') === -1) out += '\n\n（即時搜尋找到的來源全部被過濾掉了，這次沒有可用來源，證據不足。）';
     // 剝完編號/清單變空字串的回答不能送：LINE 會拒絕空訊息，使用者什麼都收不到。
     return out && out.trim() ? out : '查核服務這次沒有產生回答，晚點再試一次。';
   }
@@ -3777,8 +3789,11 @@ function replyFlex(replyToken, flex, fallbackText) {
   const r = replyMessages(replyToken, [flex]);
   if (r === true || r === 'ambiguous') return true;
   if (fallbackText) {
-    const r2 = replyLine(replyToken, fallbackText, settings());
-    return r2 === true || r2 === 'ambiguous';
+    const s2 = settings();
+    const r2 = replyLine(replyToken, fallbackText, s2);
+    if (r2 === true || r2 === 'ambiguous') return true;
+    if (s2.ownerId && pushLine(s2.ownerId, fallbackText)) { markEventDone(replyToken); return true; }
+    return false;
   }
   const s = settings();
   const quota = lineQuota();

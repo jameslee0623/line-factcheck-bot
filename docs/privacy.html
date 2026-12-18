@@ -11,11 +11,11 @@
 <p>Last updated: December 17, 2026. Contact: jameslee0623@gmail.com</p>
 
 <h2>What this bot does</h2>
-<p>查核小幫手 (LINE Fact-Check Bot) fact-checks messages, links, images, and videos that users send to it on LINE. It is a personal project, used in private chats and small groups.</p>
+<p>查核小幫手 (LINE Fact-Check Bot) fact-checks messages, links, images, and videos that users send to it on LINE. It is a personal project, used in private chats, small groups, and multi-person rooms.</p>
 
 <h2>What data is processed</h2>
 <p>In groups where auto-check is on, the bot automatically checks long messages, links, images, and videos posted by members (by default all members, unless the owner restricts the list in the settings panel) — you do not have to ask each time. In private chat, and when you trigger it manually, it checks what you send it. To check content, the bot sends it to Google Gemini for analysis. For live web search it sends a search query (text only, derived from the message) to Exa; if Exa is not configured or search fails, Gemini's Google Search grounding is used instead. Article text fetched from shared links, YouTube titles/descriptions/captions, and text read from images or videos may also be sent to Gemini and used in the Exa query.</p>
-<p>To support reply-to-check, the bot keeps a short memory of recent group and private messages (text and media references, up to 6 hours, in Google Apps Script cache). It also keeps group names, member names, per-group auto-check choices, and settings configured in the settings panel, until the owner deletes them.</p>
+<p>To support reply-to-check, the bot keeps a short memory of recent group, room, and private messages — text, media references, and sender names — for up to 6 hours in Google Apps Script cache. This memory is kept for messages the bot sees in a chat it is in, including messages from members who are excluded from auto-check or while auto-check is off, so that reply-to-check still works. It also keeps group names, member names keyed by LINE user ID, per-group auto-check choices, the owner user ID, and settings configured in the settings panel, until the owner deletes them.</p>
 
 <h2>Who receives data</h2>
 <p>Google (Gemini analysis and, when used, Google Search grounding), Exa (search query text only), LINE (message delivery), the websites behind links you share (the bot fetches the article), and YouTube (the bot fetches title, description, and captions). Healthchecks, if the owner enables it, receives only timing pings and failure status, no message content. The bot also downloads public unreliable-source lists from GitHub and danny0838.github.io (no user data is sent), and asks LINE for group/member display names and push quota. Sender names are included in the check prompt for quoted messages. Note: the free Gemini tier may use submitted content to improve Google products, so do not send private content.</p>
@@ -28,5 +28,6 @@
 
 <h2>Changes</h2>
 <p>If this policy changes, the updated version will be posted on this page.</p>
+<p>The bot also has a diagnostics page (?setup) that anyone with the deployment URL can open without logging in. It shows status only — version, model names, bot name, monitoring state, whether an owner is claimed — and never shows keys or message content.</p>
 </body>
 </html>

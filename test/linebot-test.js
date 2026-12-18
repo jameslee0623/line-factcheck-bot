@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.18', () => {
+t('14. doPost logs Bot version 1.3.19', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.18') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.19') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.18') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.19') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.18') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.19') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4410,6 +4410,47 @@ t('342. re-audit: trigger 查一下子 not trigger, quoted 查核 works', () => 
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.sb.handleEvent(groupEv({ text: '查一下子就回來' }));
   eq(geminiCalls(e).length, 0, 'daily chat not checked');
+});
+
+t('343. round3: stripModelSources prose heading with numbered reasons kept', () => {
+  const e = fresh();
+  const prose = '結論。\n參考資料：疾管署指出這是假的。\n1. 第一理由\n2. 第二理由';
+  eq(e.sb.stripModelSources(prose), prose, 'prose kept whole');
+  eq(e.sb.stripModelSources('結論。\n資料來源：\n\n- 甲 https://a.example.com'), '結論。', 'blank line list stripped');
+  eq(e.sb.stripModelSources('結論。\n資料來源：\n（1）甲'), '結論。', 'fullwidth marker stripped');
+});
+
+t('344. round3: stripBlocks linear shape, stripTags', () => {
+  const e = fresh();
+  eq(e.sb.stripBlocks('<p>a</p><script>x</script>b<style>y</style>c<!--z-->d').replace(/\s+/g, ''), '<p>a</p>bcd', 'blocks removed');
+  eq(e.sb.stripBlocks('<scripture>keep</scripture>'), '<scripture>keep</scripture>', 'scripture kept');
+  eq(e.sb.stripTags('a<b>c'), 'a c', 'tags stripped');
+});
+
+t('345. round3: activity ping needs fresh watchdog stamp', () => {
+  const e = fresh();
+  e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/test-watchdog-uuid');
+  e.sb.pingOnActivity();
+  eq(e.calls.filter(c => c.url.indexOf('hc-ping.com') !== -1).length, 0, 'no stamp no ping');
+});
+
+t('346. round3: unicode china tld, yue captions, whitespace model', () => {
+  const e = fresh();
+  eq(e.sb.isBlockedSource('https://example.中国/a'), true, 'unicode cn blocked');
+  const pick = e.sb.pickCaptionTrack([
+    { languageCode: 'yue-Hant', kind: 'manual', baseUrl: 'https://x/yue' },
+    { languageCode: 'zh-Hans', kind: 'asr', baseUrl: 'https://x/zh' },
+  ]);
+  eq(pick.baseUrl, 'https://x/zh', 'mandarin asr beats cantonese manual');
+  e.props.set('GEMINI_MODEL', '   ');
+  eq(e.sb.settings().model.length > 0, true, 'whitespace model falls back to default');
+});
+
+t('347. round3: citation variants', () => {
+  const e = fresh();
+  const items = [{ title: 'A', url: 'https://a.example.com' }, { title: 'B', url: 'https://b.example.com' }];
+  const out = e.sb.attachSources('甲[1;2]乙[^1]丙[1~2]丁', items, 8, true);
+  assert(out.indexOf('[1;2]') === -1 && out.indexOf('[^1]') === -1, 'variants normalized: ' + out);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
