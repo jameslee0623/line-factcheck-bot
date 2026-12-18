@@ -403,11 +403,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.19', () => {
+t('14. doPost logs Bot version 1.3.20', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.19') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.20') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +965,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.19') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.20') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.19') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.20') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1203,10 +1203,10 @@ t('84. Exa: model writes a wrong source list (drops [1]) -> bot replaces it with
   e.sb.handleEvent(msgEv({ text: '查 每天吃雞蛋對膽固醇有影響嗎' }));
   const reply = replyTexts(e)[0];
   assert(reply.indexOf('對心血管負擔才最小[1, 2]') !== -1, 'body kept: ' + reply);
-  assert(reply.indexOf('雞蛋膽固醇迷思：https://example.com/egg [1]') !== -1, '[1] in list: ' + reply);
-  assert(reply.indexOf('博田國際健康管理中心：https://wellness.parkonehealth.tw/cholesterol [2]') !== -1, '[2] in list');
-  assert(reply.indexOf('東元綜合醫院：https://www.tyh.com.tw/health/f20.html [3]') !== -1, '[3] in list');
-  assert(reply.indexOf('衛福部國民健康署：https://www.hpa.gov.tw/Pages/Detail.aspx?nodeid=1425&pid=15180 [4]') !== -1, '[4] in list');
+  assert(reply.indexOf('衛福部國民健康署：https://www.hpa.gov.tw/Pages/Detail.aspx?nodeid=1425&pid=15180 [1]') !== -1, 'tier1 first [1]: ' + reply);
+  assert(reply.indexOf('雞蛋膽固醇迷思：https://example.com/egg [2]') !== -1, '[2] in list');
+  assert(reply.indexOf('博田國際健康管理中心：https://wellness.parkonehealth.tw/cholesterol [3]') !== -1, '[3] in list');
+  assert(reply.indexOf('東元綜合醫院：https://www.tyh.com.tw/health/f20.html [4]') !== -1, '[4] in list');
   eq(reply.split('資料來源：').length - 1, 1, 'one source list only');
 });
 
@@ -3242,12 +3242,12 @@ t('236. MAX_SOURCES=2 caps both the search lines and the source list', () => {
   e.state.gemini = () => e.resp(200, e.geminiOk('答案是這樣[1, 2]。', []));
   e.sb.handleEvent(msgEv({ text: '查 每天吃雞蛋對膽固醇有影響嗎' }));
   const reply = replyTexts(e)[0];
-  assert(reply.indexOf('https://example.com/egg [1]') !== -1, '[1] in list: ' + reply);
-  assert(reply.indexOf('https://wellness.parkonehealth.tw/cholesterol [2]') !== -1, '[2] in list: ' + reply);
+  assert(reply.indexOf('https://www.hpa.gov.tw/Pages/Detail.aspx?nodeid=1425&pid=15180 [1]') !== -1, 'tier1 kept [1]: ' + reply);
+  assert(reply.indexOf('https://example.com/egg [2]') !== -1, '[2] in list: ' + reply);
   assert(reply.indexOf('[3]') === -1, 'no [3] in reply: ' + reply);
   const q = geminiQuestion(e);
   assert(q.indexOf('東元綜合醫院') === -1, 'Gemini never saw the 3rd source: ' + q);
-  assert(q.indexOf('衛福部國民健康署') === -1, 'Gemini never saw the 4th source: ' + q);
+  assert(q.indexOf('博田國際健康管理中心') === -1, 'Gemini never saw dropped tier3 source: ' + q);
 });
 
 t('237. panel number change saves MAX_ANSWER_CHARS, out of range rejected', () => {
@@ -4385,7 +4385,7 @@ t('339. re-audit: watchdog fails capped, recovery ping', () => {
   e.props.set('HEALTHCHECKS_URL', 'https://hc-ping.com/x');
   e.props.set('WATCHDOG_FAILS', '47');
   e.sb.watchdogCheck();
-  eq(e.props.get('WATCHDOG_FAILS'), '46', 'decay from legacy count');
+  eq(e.props.get('WATCHDOG_FAILS'), '1', 'legacy count clamped then decayed');
 });
 
 t('340. re-audit: firstUrl placeholder skipped, video formats', () => {
@@ -4417,7 +4417,7 @@ t('343. round3: stripModelSources prose heading with numbered reasons kept', () 
   const prose = '結論。\n參考資料：疾管署指出這是假的。\n1. 第一理由\n2. 第二理由';
   eq(e.sb.stripModelSources(prose), prose, 'prose kept whole');
   eq(e.sb.stripModelSources('結論。\n資料來源：\n\n- 甲 https://a.example.com'), '結論。', 'blank line list stripped');
-  eq(e.sb.stripModelSources('結論。\n資料來源：\n（1）甲'), '結論。', 'fullwidth marker stripped');
+  eq(e.sb.stripModelSources('結論。\n資料來源：\n（1）甲 https://a.example.com'), '結論。', 'fullwidth marker stripped');
 });
 
 t('344. round3: stripBlocks linear shape, stripTags', () => {
