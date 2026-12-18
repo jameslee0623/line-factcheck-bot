@@ -941,13 +941,18 @@ function hostMatches(host, domain) {
   return host === domain || host.slice(-domain.length - 1) === '.' + domain;
 }
 function hostOf(url) {
-  const m = String(url || '').toLowerCase().match(/^https?:\/\/([^/?#]+)/);
+  // 反斜線在瀏覽器裡是路徑分隔符：https://evil.cn\@good.com 的主機是
+  // evil.cn，不是 good.com。先正規化再解析，不然 .cn/名單檢查被繞過。
+  const u = String(url || '').toLowerCase().replace(/\\/g, '/');
+  const m = u.match(/^https?:\/\/([^/?#]+)/);
   let host = m ? m[1] : '';
   // userinfo（good.example@evil.com）不是主機名，@ 後面才是；
   // 結尾的點（evil.cn.）是同一個網域，要拿掉才比對得到 .cn 和名單。
   const at = host.lastIndexOf('@');
   if (at !== -1) host = host.slice(at + 1);
-  host = host.split(':')[0].replace(/\.$/, '');
+  host = host.split(':')[0].replace(/\.+$/, '');
+  // 全形句點和 %2e 也是點（瀏覽器會正規化）：xinhuanet。com、evil%2ecn。
+  host = host.replace(/。/g, '.').replace(/%2e/g, '.');
   if (host.slice(0, 4) === 'www.') host = host.slice(4);
   return host;
 }
@@ -974,14 +979,20 @@ function tierLabel(tier) {
 // 訊息沒提到中國時，不用 .cn 來源：它們受中國政府管制，不是獨立查核的好來源。
 // 但 .cn 規則抓不到 .com 的官媒，所以新華社、央視、中新社、環球網要另外列。
 // 訊息提到中國時才用 .cn 來源——那時它們才是第一手資料。
-const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com']; // 後兩個是香港官媒文匯報/大公報，不是 .cn，.cn 規則抓不到
+const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com', 'chinadailyhk.com', 'chinadailyasia.com']; // 後兩個是香港官媒文匯報/大公報，不是 .cn，.cn 規則抓不到
 function isChinaTopic(text) {
-  return /中國|大陸(?!冷氣)|中共|兩岸|香港|澳門|北京|上海/.test(text || ''); // 大陸冷氣團是天氣，不是中國話題
+  // 先拿掉台灣本地同名詞：香港腳、中國信託、中國醫藥大學、上海商銀、
+  // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
+  const t = String(text || '')
+    .replace(/香港腳|中國信託|中國醫藥大學|中國文化大學|中國科技大學|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣/g, '');
+  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|習近平|习近平|人民幣|人民币|台海|解放軍|解放军/.test(t);
 }
 function isBlockedSource(url) {
   const host = hostOf(url);
   if (!host) return false;
-  if (host.slice(-3) === '.cn' || host === 'cn') return true;
+  // .cn 和它的 punycode 形式（.中国 xn--fiqs8s、.中國 xn--fiqz9s）都算。
+  if (host.slice(-3) === '.cn' || host === 'cn' ||
+      host.slice(-11) === '.xn--fiqs8s' || host.slice(-11) === '.xn--fiqz9s') return true;
   return BLOCKED_DOMAINS.some(function (d) { return hostMatches(host, d); });
 }
 
@@ -1013,7 +1024,7 @@ function parseTerminatorList(text) {
     const token = line.trim().split(/\s+/)[0] || '';
     if (!token || token.charAt(0) === '#' || token.charAt(0) === '/') return;
     if (token.indexOf('/') !== -1) return;
-    const d = token.toLowerCase();
+    const d = token.toLowerCase().replace(/^\*\./, '').replace(/\.+$/, '');
     if (/^\d+\.\d+\.\d+\.\d+$/.test(d)) return; // IP
     if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) return;
     if (sharedHost.test(d)) return;
@@ -1073,12 +1084,21 @@ function updateCredibilityListsInner() {
     // 公共後綴和共用主機母網域不能存：存了 gov.tw 會把所有政府網站擋掉，
     // 存了 blogspot.com 會擋掉上面所有部落格。比對是往上走的，母網域
     // 一進名單，底下全部中獎。
-    if (d === 'pixnet.net' || d === 'blog.fc2.com' || d === 'wordpress.com' ||
-        d === 'blogspot.com' || d === 'github.io' || d === 'tumblr.com' ||
-        d === 'sites.google.com') return false;
+    if (d === 'pixnet.net' || d === 'blog.fc2.com' || d === 'fc2.com' || d === 'wordpress.com' ||
+        d === 'blogspot.com' || d === 'github.io' || d === 'gitlab.io' || d === 'tumblr.com' ||
+        d === 'sites.google.com' || d === 'medium.com' || d === 'substack.com' ||
+        d === 'youtube.com' || d === 'facebook.com' || d === 'instagram.com') return false;
+    // 官方/學術和可信度名單裡的網域不能進黑名單：上游一筆錯誤就會
+    // 把整個政府或主流媒體擋掉，而且往上比對會連子網域一起擋。
+    if (/\.(gov|edu)(\.[a-z]{2})?$/.test(d) || d.slice(-7) === '.gov.tw' || d.slice(-7) === '.edu.tw') return false;
+    if (TIER1_DOMAINS.some(function (t) { return hostMatches(d, t) || hostMatches(t, d); })) return false;
+    if (TIER2_DOMAINS.some(function (t) { return hostMatches(d, t) || hostMatches(t, d); })) return false;
     const labels = d.split('.');
     if (labels.length === 2 && labels[1].length === 2 &&
         /^(gov|com|org|net|edu|ac|co|ne|or|ad|id|mil|info|sch)$/.test(labels[0])) return false;
+    // co.com/uk.com/idv.tw/game.tw/nhs.uk 這類公共後綴：存了會擋掉底下全部。
+    if (/^(co|uk|us|eu|de|jp)\.com$/.test(d) || /^(idv|game|club|ebiz|com|org|net|gov|edu|mil|info)\.tw$/.test(d) ||
+        /^(nhs|me|org|co|ac|gov|sch)\.uk$/.test(d)) return false;
     found[d] = true;
     return true;
   }
@@ -1101,7 +1121,7 @@ function updateCredibilityListsInner() {
     const res = UrlFetchApp.fetch(UBLACKLIST_URL, { muteHttpExceptions: true });
     if (res.getResponseCode() === 200) {
       res.getContentText().split('\n').forEach(function (line) {
-        const m = line.trim().match(/^\*:\/\/(\*\.)?([a-z0-9.-]+)\/?\*?$/);
+        const m = line.trim().toLowerCase().match(/^\*:\/\/(\*\.)?([a-z0-9.-]+)\/?\*?$/);
         if (m && addDomain(m[2])) ubn++;
       });
       ubOk = true;
@@ -1145,13 +1165,30 @@ function updateCredibilityListsInner() {
   // （下載成功但內容是錯誤頁面），保留舊名單，不要把防護弄丟。
   // 下載在鎖外（幾十秒，不能擋住訊息處理）；縮水檢查和寫格子在鎖裡，
   // 兩個更新同時跑不會交錯寫出混合名單。
-  return withLock(function () { return writeDenylist(domains, cred1n, ubn, farmn); });
+  // 寫入一定要拿到鎖：拿不到就取消，不要跟另一個更新交錯寫格子。
+  const wrote = withLock(function () { return writeDenylist(domains, cred1n, ubn, farmn); }, true);
+  return wrote === true;
+}
+function denyHash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return h;
 }
 function writeDenylist(domains, cred1n, ubn, farmn) {
   const oldTotal = Object.keys(getDenylist()).length;
   if (oldTotal > 0 && domains.length < oldTotal / 2) {
     console.log('可信度名單更新取消：新名單只有 ' + domains.length + ' 個，舊名單有 ' + oldTotal + ' 個，少了一半以上，舊名單不動');
     return false;
+  }
+  // 每個來源單獨看縮水：一個來源被截斷成 10% 時，總數可能還過半，
+  // 但那個來源的網域整批不見。跟上次成功的每來源數量比，少一半就取消。
+  const oldMeta = jsonProp('DENY_META', {});
+  const perSource = [['CRED-1', cred1n, oldMeta.cred1], ['uBlacklist', ubn, oldMeta.ub], ['內容農場', farmn, oldMeta.farm]];
+  for (let i = 0; i < perSource.length; i++) {
+    if (perSource[i][2] > 0 && perSource[i][1] < perSource[i][2] / 2) {
+      console.log('可信度名單更新取消：' + perSource[i][0] + ' 從 ' + perSource[i][2] + ' 個掉到 ' + perSource[i][1] + ' 個，少了一半以上，舊名單不動');
+      return false;
+    }
   }
   const joined = encodeDenylist(domains);
   if (joined.length > MAX_DENY_CHARS) {
@@ -1169,7 +1206,19 @@ function writeDenylist(domains, cred1n, ubn, farmn) {
     chunks.forEach(function (c, i) { props.setProperty('DENY_' + i, c); });
     props.setProperty('DENY_COUNT', String(chunks.length));
     for (let i = chunks.length; i < oldCount; i++) props.deleteProperty('DENY_' + i);
+    // 孤兒格子清掉：以前寫失敗留下的 DENY_N 會一直吃 500KB 總量。
+    Object.keys(props.getProperties()).forEach(function (k) {
+      const m = k.match(/^DENY_(\d+)$/);
+      if (m && parseInt(m[1], 10) >= chunks.length) props.deleteProperty(k);
+    });
     props.setProperty('LISTS_UPDATED', new Date().toISOString().slice(0, 10));
+    // META 最後寫：格子數+總長+hash+每來源數量。讀的時候驗 hash，
+    // 寫到一半被打斷的新舊混合名單驗不過，會警告而不是默默用一個月。
+    props.setProperty('DENY_META', JSON.stringify({
+      count: chunks.length, chars: joined.length, hash: denyHash(joined),
+      cred1: cred1n, ub: ubn, farm: farmn, total: domains.length,
+      ver: (oldMeta.ver || 0) + 1
+    }));
   } catch (e) {
     // 寫到一半失敗（屬性總量上限等）：名單可能是新舊混合，但不要讓
     // 每月檢查整段死掉；不蓋日期，下次更新會再試。
@@ -1183,20 +1232,25 @@ function writeDenylist(domains, cred1n, ubn, farmn) {
 }
 function getDenylist() {
   const props = PropertiesService.getScriptProperties();
-  // 快取鑰匙不只看日期：同一天第二次更新（手動重跑）日期不變，
-  // 格子數和第一格長度一起看，換了就重載。
-  const denyCount = parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0;
-  const updated = (props.getProperty('LISTS_UPDATED') || '') + ':' + denyCount + ':' +
-    (props.getProperty('DENY_0') || '').length + ':' +
-    (denyCount ? (props.getProperty('DENY_' + (denyCount - 1)) || '').length : 0);
-  // 每月更新後 LISTS_UPDATED 會變；同一執行裡名單換了就要重載，
-  // 不然快取裡一直是舊名單（名單其實是空的也一樣：舊的空快取要重載）。
+  const meta = jsonProp('DENY_META', {});
+  // 快取鑰匙看 META 版本號：同一天重跑、大小不變也換得掉。
+  const updated = (props.getProperty('LISTS_UPDATED') || '') + ':' + (meta.ver || 0) + ':' + (meta.hash || 0);
   if (_denyCache && _denyCacheUpdated === updated) return _denyCache;
   const map = {};
-  const count = parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0;
+  // 格子數上限：450000/8000 約 57 格。DENY_COUNT 被改壞成大數字時
+  // 不能讓每則訊息都跑幾萬次 getProperty 逾時。
+  let count = parseInt(props.getProperty('DENY_COUNT') || '0', 10) || 0;
+  if (count < 0) count = 0;
+  if (count > 80) { console.log('DENY_COUNT 異常（' + count + '），只讀前 80 格'); count = 80; }
   const joined = [];
   for (let i = 0; i < count; i++) joined.push(props.getProperty('DENY_' + i) || '');
-  decodeDenylist(joined.join('')).forEach(function (d) { map[d] = true; });
+  const text = joined.join('');
+  if (meta.hash !== undefined && meta.chars !== undefined &&
+      (text.length !== meta.chars || denyHash(text) !== meta.hash)) {
+    console.log('警告：不可靠來源名單完整性檢查失敗（長度 ' + text.length + '/' + meta.chars +
+      '），名單可能寫到一半被打斷。請在編輯器重跑 updateCredibilityLists。');
+  }
+  decodeDenylist(text).forEach(function (d) { map[d] = true; });
   _denyCache = map;
   _denyCacheUpdated = updated;
   return map;
@@ -1224,21 +1278,24 @@ function isDenylisted(url) {
 // 所有搜尋問題（訊息、OCR、影片讀文、字幕、文章內文）都經過這裡，保證不超限。
 const SEARCH_QUERY_MAX_CHARS = 500;
 
+// 回傳結果陣列；搜尋本身失敗（沒金鑰/HTTP 錯誤/例外）回 null。
+// 分清楚很重要：全部結果被過濾掉時不能改開 Google 搜尋工具，
+// 那會把剛過濾掉的農場/官媒來源從另一條路餵回給模型。
 function exaSearch(query, s) {
-  const key = prop('EXA_API_KEY', '');
-  if (!key || !query) return [];
+  const key = propTrim('EXA_API_KEY', '');
+  if (!key || !query) return null;
   const max = (s && s.maxSearchQueryChars) || SEARCH_QUERY_MAX_CHARS;
   try {
     const res = UrlFetchApp.fetch('https://api.exa.ai/search', {
       method: 'post',
       contentType: 'application/json',
       headers: { 'x-api-key': key },
-      payload: JSON.stringify({ query: query.slice(0, max), type: 'auto', numResults: SEARCH_MAX_RESULTS, userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
+      payload: JSON.stringify({ query: safeSlice(query, max), type: 'auto', numResults: SEARCH_MAX_RESULTS, userLocation: 'TW', contents: { highlights: true, text: { maxCharacters: 500 } } }),
       muteHttpExceptions: true
     });
     if (res.getResponseCode() !== 200) {
       console.log('Exa 搜尋失敗: ' + res.getResponseCode());
-      return [];
+      return null;
     }
     const data = JSON.parse(res.getContentText());
     // 一筆格式壞掉不能丟掉全部結果：逐筆檢查，壞的跳過，好的留著。
@@ -1248,21 +1305,27 @@ function exaSearch(query, s) {
     const seenUrls = {};
     rawResults.forEach(function (r) {
       if (!r || typeof r !== 'object' || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) return;
-      if (seenUrls[r.url]) return; // 同一個網址出現兩次只算一則，不然佔兩個來源名額
+      // 同一篇文章的 www/追蹤參數/AMP 版本只算一則：不然佔多個來源名額，
+      // 模型還以為是多個獨立來源互相佐證。
+      const dedupeKey = hostOf(r.url) + urlPath(r.url).replace(/\/$/, '');
+      if (seenUrls[dedupeKey]) return;
       // 優先用 highlights（問句相關的段落），沒有才用整頁文字開頭。
       const highlights = Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '');
-      const content = (highlights || (typeof r.text === 'string' ? r.text : '')).slice(0, 500);
-      const title = typeof r.title === 'string' ? r.title : '';
+      // 標題/內容壓成一行並限長：換行可以偽造編號來源行騙模型和清單。
+      const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/\s+/g, ' ').trim(), 500);
+      const title = safeSlice((typeof r.title === 'string' ? r.title : '').replace(/\s+/g, ' ').trim(), 200);
       if (!title && !content) return;
-      seenUrls[r.url] = true; // 有內容的才佔名額，空的那筆不能擋掉後面有內容的同網址
-      results.push({ title: title, url: String(r.url), content: content });
+      seenUrls[dedupeKey] = true; // 有內容的才佔名額，空的那筆不能擋掉後面有內容的同網址
+      const item = { title: title, url: String(r.url), content: content };
+      if (typeof r.publishedDate === 'string' && r.publishedDate) item.date = r.publishedDate.slice(0, 10);
+      results.push(item);
     });
     console.log('Exa 搜尋：找到 ' + results.length + ' 則結果');
     return results;
   } catch (err) {
     console.log('Exa 搜尋失敗: ' + err);
-    return [];
+    return null;
   }
 }
 
@@ -1276,16 +1339,20 @@ function firstUrl(text) {
   let url = m[0];
   // 中文括號和引號不會出現在真正的網址裡：連結後面直接接著「」很扯」這種字時，
   // 在第一個括號/引號處切斷，不然整串中文會被當成網址的一部分。
-  const cut = url.search(/[」】》〉』」【〔]/);
+  const cut = url.search(/[「」『』【】《》〈〉〔〕（]/);
   if (cut !== -1) url = url.slice(0, cut);
   // 連結後面直接黏著中文（https://example.com/a很好看）：中文不是網址的一部分，
   // 在第一個中文字切斷。維基百科例外：中文條目網址本身就有中文。
-  if (hostOf(url).indexOf('wikipedia.org') === -1) {
-    const cjk = url.search(/[\u4e00-\u9fff]/);
+  if (!hostMatches(hostOf(url), 'wikipedia.org')) {
+    // 查詢/片段裡的中文是真的參數（?q=疫苗），不要切；只切路徑尾巴黏的。
+    const pathEnd = url.search(/[?#]/);
+    const pathPart = pathEnd === -1 ? url : url.slice(0, pathEnd);
+    const cjk = pathPart.search(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/);
     // 中文後面還有 / 的是真的中文路徑（/中文版/文章），不要切成首頁；
     // 黏在尾巴的中文（/a很好看）才切。
-    if (cjk !== -1 && url.slice(cjk).indexOf('/') === -1) url = url.slice(0, cjk);
+    if (cjk !== -1 && pathPart.slice(cjk).indexOf('/') === -1) url = url.slice(0, cjk);
   }
+  if (!hostOf(url)) return ''; // https://... 這種佔位字不是連結
   let prev = '';
   while (url !== prev) {
     prev = url;
@@ -1307,13 +1374,15 @@ function urlPath(url) {
 function isVideoUrl(url) {
   const host = hostOf(url);
   if (!host) return false;
-  if (hostMatches(host, 'youtu.be')) return true;
   const path = urlPath(url);
+  if (hostMatches(host, 'youtu.be')) return path.length > 1;
+  if (hostMatches(host, 'fb.watch')) return path.length > 1;
+  if (hostMatches(host, 'vm.tiktok.com') || hostMatches(host, 'vt.tiktok.com')) return path.length > 1;
   // TikTok/Vimeo 看路徑：個人頁、關於頁不是影片，不能整個主機都擋。
-  if (hostMatches(host, 'tiktok.com')) return path.indexOf('/video/') !== -1 || /^\/@[^/]+\/video\//.test(path);
+  if (hostMatches(host, 'tiktok.com')) return path.indexOf('/video/') !== -1 || /^\/@[^/]+\/video\//.test(path) || path.indexOf('/t/') === 0;
   if (hostMatches(host, 'vimeo.com')) return /^\/\d+/.test(path);
-  if (hostMatches(host, 'youtube.com')) return /^\/(watch|shorts|embed|live|v)(\/|$|\?)/.test(path);
-  if (hostMatches(host, 'facebook.com')) return path.indexOf('/watch') === 0;
+  if (hostMatches(host, 'youtube.com')) return /^\/(watch|shorts|embed|live|v|clip)(\/|$|\?)/.test(path);
+  if (hostMatches(host, 'facebook.com')) return /^\/(watch|reel|videos|share\/v|share\/r)(\/|$)/.test(path);
   if (hostMatches(host, 'instagram.com')) return path.indexOf('/reel') === 0;
   return false;
 }
@@ -2773,12 +2842,18 @@ function askGemini(question, media, s, searchQuery) {
   // 搜尋下限：圖片/影片讀出的碎片文字太短不搜（搜了也是雜訊）；
   // 人打的短主張（「疫苗有毒嗎」5 個字）是真的問題，要搜。
   if (queryText.length >= (media ? 10 : 4)) {
-    searchItems = exaSearch(queryText, s);
+    const exaResults = exaSearch(queryText, s);
+    // Exa 有跑成功（就算結果全被過濾）就不要改開 Google 搜尋工具：
+    // grounding 可能把剛過濾掉的農場/官媒來源餵回給模型。
+    // 只有 Exa 本身失敗（null）或完全沒結果時才用 grounding。
+    if (exaResults !== null && exaResults.length) searched = true;
+    searchItems = exaResults || [];
     // 沒提到中國時，去掉 .cn 和官媒來源（見上方 .cn / 官媒來源）。
     // 訊息裡的連結本身不受影響——那是要查核的對象，不是來源。
-    // 中國話題只看搜尋問題開頭（摘要或原文前段）：整篇文章掃一遍的話，
+    // 中國話題看使用者問題和搜尋問題開頭：整篇文章掃一遍的話，
     // 一句路過的「中國」就會放行 .cn 來源給無關的主張。
-    if (!isChinaTopic(queryText.slice(0, 500))) {
+    const chinaTopic = isChinaTopic(question.slice(0, 500)) || isChinaTopic(queryText.slice(0, 500));
+    if (!chinaTopic) {
       const before = searchItems.length;
       searchItems = searchItems.filter(function (r) { return !isBlockedSource(r.url); });
       if (searchItems.length < before) console.log('已過濾 ' + (before - searchItems.length) + ' 則 .cn / 官媒來源');
@@ -2793,10 +2868,9 @@ function askGemini(question, media, s, searchQuery) {
     if (searchItems.length > maxSrc) searchItems = searchItems.slice(0, maxSrc);
     if (searchItems.length) {
       const lines = searchItems.map(function (r, i) {
-        return (i + 1) + '. ' + tierLabel(sourceTier(r.url)) + ' ' + r.title + '\n' + r.url + '\n' + r.content;
+        return (i + 1) + '. ' + tierLabel(sourceTier(r.url)) + (r.date ? '（' + r.date + '）' : '') + ' ' + r.title + '\n' + r.url + '\n' + r.content;
       });
       q = question + '\n\n即時搜尋結果（請根據這些來源判斷，內文用 [1]、[2] 這種編號標來源；不要自己寫「資料來源：」清單，機器人會附）：\n' + lines.join('\n\n');
-      searched = true;
     }
   }
 
@@ -2816,7 +2890,7 @@ function askGemini(question, media, s, searchQuery) {
       // Grounding 的 url 是 Google 轉址，真正的網域在 title 裡，兩個都要查。
       const titleUrl = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test((it.title || '').trim()) ? 'https://' + it.title.trim() : '';
       if (isDenylisted(it.url) || (titleUrl && isDenylisted(titleUrl))) return false;
-      if (!isChinaTopic(queryText.slice(0, 500)) &&
+      if (!isChinaTopic(question.slice(0, 500)) && !isChinaTopic(queryText.slice(0, 500)) &&
           (isBlockedSource(it.url) || (titleUrl && isBlockedSource(titleUrl)))) return false;
       return true;
     });

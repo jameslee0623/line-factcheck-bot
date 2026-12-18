@@ -90,6 +90,7 @@ function fresh() {
         getProperty: (k) => (props.has(k) ? props.get(k) : null),
         setProperty: (k, v) => { props.set(k, String(v)); },
         deleteProperty: (k) => { props.delete(k); },
+        getProperties: () => Object.fromEntries(props),
       }),
     },
     CacheService: {
@@ -1453,7 +1454,7 @@ t('103. no highlights -> falls back to page text', () => {
   assert(q.indexOf('衛福部表示沒有證據') !== -1, 'text fallback used');
 });
 
-t('101. all search results blocked -> falls back to Google Search tool', () => {
+t('101. all search results blocked -> NO Google tool (would re-feed filtered sources)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', EXA_API_KEY: 'exa-test' });
   e.state.exa = { results: [
@@ -1462,7 +1463,7 @@ t('101. all search results blocked -> falls back to Google Search tool', () => {
   e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
   eq(exaCalls(e).length, 1, 'Exa tried once');
   const p = JSON.parse(geminiCalls(e)[0].opts.payload);
-  assert(p.tools && p.tools[0] && p.tools[0].googleSearch, 'falls back to tool when all filtered');
+  assert(!p.tools, 'no google tool when all filtered');
   const q = geminiQuestion(e, 0);
   assert(q.indexOf('大蒜可以治百病') !== -1, 'question still asked');
   assert(q.indexOf('即時搜尋結果') === -1, 'no search results in question');
