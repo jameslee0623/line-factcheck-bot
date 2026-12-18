@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.36';
+const SCRIPT_VERSION = '1.3.37';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -832,7 +832,7 @@ function setAllowedInner(groupId, userId, on) {
   // 名單損壞時 allowMap 回 {}（全部關），跟「還沒建立」分不出來；
   // 擁有者手動修的時候要跟第一次建立一樣先把已知成員設為開，
   // 不然他開一個人、其他人默默全關。損壞判斷跟 allowMap 一致。
-  const rawAllow = prop('ALLOW_' + groupId, '');
+  const rawAllow = (prop('ALLOW_' + groupId + '_META', '') || prop('ALLOW_' + groupId + '_CHUNKS', '')) ? '' : prop('ALLOW_' + groupId, '');
   let corrupt = !!(map && !Object.keys(map).length &&
     (prop('ALLOW_' + groupId + '_META', '') || prop('ALLOW_' + groupId + '_CHUNKS', '')));
   if (rawAllow) {
@@ -965,7 +965,7 @@ function fetchLinkText(url) {
       else if (loc.indexOf('//') === 0) current = current.split(':')[0] + ':' + loc;
       else if (loc.charAt(0) === '/') current = current.match(/^https?:\/\/[^/]+/i)[0] + loc;
       else if (loc.charAt(0) === '?') current = current.split('?')[0] + loc;
-      else current = (/^https?:\/\/[^/]+$/.test(current) ? current + '/' : current.replace(/[^/]*$/, '')) + loc;
+      else current = current.replace(/[?#].*$/, '').replace(/[^/]*$/, function (m) { return m.indexOf('//') !== -1 ? m + '/' : ''; }) + loc;
       if (hop === 5) return '';
     }
     if (res.getResponseCode() !== 200) return '';
@@ -1116,6 +1116,7 @@ function fetchYouTubeTranscript(url) {
     // playabilityStatus 整個不見是異常回應：字幕狀態是「讀不到」，
     // 不能斷言「沒有字幕」。
     if (!playStatus) return { transcript: '', title: title, description: desc, transcriptUnknown: true };
+    if (playStatus !== 'OK') return { transcript: '', title: title, description: desc, transcriptUnknown: true, unavailable: true };
     return { transcript: '', title: title, description: desc };
   }
   try {
@@ -1250,7 +1251,8 @@ function linkEnrichment(url, s, messageText) {
   // 只看開頭：文章中段提到這些詞是內容，不是牆。
   if (page && page.length < 1500 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
-  if (page && page.length < 100 && /\bloading\b|載入中|please wait|enable javascript/i.test(page)) page = ''; // 只有導覽/Loading 的空殼不是文章
+  if (page && page.length < 100 && /\bloading\b|載入中|please wait|enable javascript/i.test(page)) page = '';
+  if (page && page.length < 500 && /(404|找不到這篇文章|page not found|redirecting)/i.test(page)) page = ''; // 只有導覽/Loading 的空殼不是文章
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
@@ -1323,7 +1325,7 @@ function sourceTierLabel(url) {
 // 訊息沒提到中國時，不用 .cn 來源：它們受中國政府管制，不是獨立查核的好來源。
 // 但 .cn 規則抓不到 .com 的官媒，所以新華社、央視、中新社、環球網要另外列。
 // 訊息提到中國時才用 .cn 來源——那時它們才是第一手資料。
-const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com', 'chinadaily.com', 'chinadailyhk.com', 'chinadailyasia.com', 'cri.cn', 'people.com.cn']; // 文匯報/大公報等香港官媒不是 .cn，.cn 規則抓不到
+const BLOCKED_DOMAINS = ['xinhuanet.com', 'cctv.com', 'chinanews.com', 'huanqiu.com', 'cgtn.com', 'wenweipo.com', 'takungpao.com', 'chinadaily.com', 'chinadailyhk.com', 'chinadailyasia.com', 'cri.cn', 'people.com.cn', 'tkww.hk', 'dotdotnews.com', 'takungpao.com.hk', 'wenweipo.com.hk']; // 文匯報/大公報等香港官媒不是 .cn，.cn 規則抓不到
 function isChinaTopic(text) {
   // 先拿掉台灣本地同名詞：香港腳、中國信託、中國醫藥大學、上海商銀、
   // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
@@ -1721,8 +1723,8 @@ function exaSearch(query, s) {
       const dedupeKey = hostOf(r.url).replace(/^(m|amp|mobile)\./, '') + ((r.url.match(/^https?:\/\/[^/?#:]+(:\d+)/i) || [])[1] || '') + urlPath(r.url).replace(/\/(amp|amp\.html?)$/i, '').replace(/^\/amp\//i, '/').replace(/\/$/, '') + '?' + query + (frag.indexOf('/') !== -1 ? '#' + frag : '');
       const highlights = (Array.isArray(r.highlights) ? r.highlights.join(' ')
         : (typeof r.highlights === 'string' ? r.highlights : '')).trim();
-      const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/【[^】]*來源】/g, '').replace(/\s+/g, ' ').trim(), 500); // highlights 是跟問題相關的摘錄，優先於文章開頭
-      const title = safeSlice((typeof r.title === 'string' ? r.title : '').replace(/【[^】]*來源】/g, '').replace(/\s+/g, ' ').trim(), 200);
+      const content = safeSlice((highlights || (typeof r.text === 'string' ? r.text : '')).replace(/【[^】]*(來源|官方|權威|主流媒體|一般網站|中國官媒)[^】]*】/g, '').replace(/\s+/g, ' ').trim(), 500); // highlights 是跟問題相關的摘錄，優先於文章開頭
+      const title = safeSlice((typeof r.title === 'string' ? r.title : '').replace(/【[^】]*(來源|官方|權威|主流媒體|一般網站|中國官媒)[^】]*】/g, '').replace(/\s+/g, ' ').trim(), 200);
       if (!title && !content) return;
       const item = { title: title, url: String(r.url), content: content };
       if (typeof r.publishedDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(r.publishedDate)) {
@@ -2410,10 +2412,10 @@ function shouldAnswer(msg, text, isGroup, s, src) {
   // （查文字本身，影片內容讀不到會在問題裡明講）。以前只看第一個網址，
   // 一個 Facebook 影片連結就能讓整段長謠言不查。
   if (text.length >= s.autoMinChars) {
-    let noUrls = text;
-    (text.match(/https?:\/\/[^\s]+/gi) || []).forEach(function (u) { noUrls = noUrls.replace(cleanUrl(u), ' '); });
+    let noUrls = text.replace(/https?：\/\//gi, function (m) { return m.replace('：', ':'); });
+    (noUrls.match(/https?:\/\/[^\s]+/gi) || []).forEach(function (u) { noUrls = noUrls.replace(cleanUrl(u) || u, ' '); });
     noUrls = noUrls.trim();
-    if (noUrls.length >= Math.min(20, s.autoMinChars)) return true;
+    if (noUrls.length > 0 && noUrls.length >= Math.min(20, s.autoMinChars)) return true;
     // 裸長連結走下面連結判斷，不要因為網址長就自動查
   }
   // 短訊息：有連結才查；影片連結不自動觸發（YouTube 例外：有字幕稿可以查）
@@ -3341,8 +3343,8 @@ function watchdogCheck() {
   const lastMonthly = Date.parse(prop('MONTHLY_LAST_RUN', '') || '');
   if (lastMonthly && Date.now() - lastMonthly > 35 * 86400000 &&
       !CacheService.getScriptCache().get('monthly-catchup')) {
-    CacheService.getScriptCache().put('monthly-catchup', '1', 86400);
-    monthlyModelCheck(); // 漏跑補跑，一天最多一次
+    CacheService.getScriptCache().put('monthly-catchup', '1', 21600);
+    try { monthlyModelCheck(); } catch (e) { console.log('每月補跑失敗: ' + e); } // 漏跑補跑，6 小時最多一次
   }
   const s = settings();
   const key = propTrim('GEMINI_API_KEY', '');
@@ -3510,7 +3512,7 @@ function formatSourceList(items) {
     // 只拿掉標題裡跟來源自己網域相同的 token 和標籤偽造，
     // 不要把 U.S.、3.5 這種正常標題內容一起刪掉。
     const ownHost = it._displayDomain || hostOf(it.url);
-    let rawTitle = (it.title || '').replace(/https?:\/\/\S+/g, '').replace(/【[^】]*來源】/g, '').replace(/\[[\d,\s-]+\]/g, '');
+    let rawTitle = (it.title || '').replace(/https?:\/\/\S+/g, '').replace(/【[^】]*(來源|官方|權威|主流媒體|一般網站|中國官媒)[^】]*】/g, '').replace(/\[[\d,\s-]+\]/g, '');
     if (ownHost) rawTitle = rawTitle.replace(new RegExp('\\b(?:www\\.)?' + ownHost.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'gi'), '');
     const t = safeSlice(rawTitle.replace(/\s+/g, ' ').trim(), 60);
     // grounding 的 url 是 Google 轉址：顯示真網域，長輩才看得出是誰。
