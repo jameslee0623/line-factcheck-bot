@@ -3465,6 +3465,8 @@ t('252. ?setup with all keys set shows ok everywhere and leaks no key values', (
   e.props.set('WATCHDOG_LAST_OK', new Date(Date.now() - 5 * 60000).toISOString());
   e.props.set('OWNER_USER_ID', 'Uowner');
   e.props.set('WATCHDOG_INTERVAL', '15');
+  e.props.set('DENY_META', JSON.stringify({ total: 1000 }));
+  e.props.set('LISTS_UPDATED', new Date().toISOString().slice(0, 10));
   const html = setupHtml(e);
   assert(html.indexOf('11 / 12 項正常') !== -1, '11 of 12 ok (OA reminder row always warns): ' + html.slice(0, 400));
   ['SECRET_LINE_XYZ', 'SECRET_GEMINI_XYZ', 'SECRET_EXA_XYZ', 'SECRET_HOOK_XYZ_123456'].forEach(function (v) {
