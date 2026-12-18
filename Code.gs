@@ -554,8 +554,7 @@ const PANEL_STATE_TTL_MS = 10 * 60 * 1000;
 function panelState(ownerId) {
   const st = jsonProp('PANEL_' + ownerId, {});
   if (st && st.step && (!st.ts || Date.now() - st.ts > PANEL_STATE_TTL_MS)) {
-    clearPanelState(ownerId);
-    return {};
+    return {}; // 過期不用寫回：屬性滿時寫入丟例外會擋住所有 DM 文字
   }
   return st || {};
 }
@@ -589,6 +588,40 @@ function lineGet(path, token) {
   }
 }
 
+// 大名單分片存：單一屬性 9KB 上限會讓 170 人以上的群組學不到新成員、
+// 面板管不到。超過就切成 base_0..base_n，base_CHUNKS 記片數；
+// 小名單照舊存 base 本身（相容舊資料）。
+function readChunkedJson(base) {
+  const n = parseInt(prop(base + '_CHUNKS', '0'), 10) || 0;
+  if (n > 0) {
+    let text = '';
+    for (let i = 0; i < n; i++) text += prop(base + '_' + i, '');
+    try { const o = JSON.parse(text); if (o && typeof o === 'object' && !Array.isArray(o)) return o; } catch (e) {}
+    return {};
+  }
+  const o = jsonProp(base, {});
+  return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+}
+function writeChunkedJson(base, obj) {
+  const json = JSON.stringify(obj);
+  const bytes = (function () { try { return Utilities.newBlob(json).getBytes().length; } catch (e) { return json.length * 3; } })();
+  const props = PropertiesService.getScriptProperties();
+  const oldN = parseInt(prop(base + '_CHUNKS', '0'), 10) || 0;
+  if (bytes < 8000) {
+    setProp(base, json);
+    if (oldN) { for (let i = 0; i < oldN; i++) { try { props.deleteProperty(base + '_' + i); } catch (e) {} } try { props.deleteProperty(base + '_CHUNKS'); } catch (e) {} }
+    return true;
+  }
+  // 以字元切 2500：中文 3 bytes/字，最壞 7500 bytes < 9KB
+  const chunks = [];
+  for (let i = 0; i < json.length; i += 2500) chunks.push(json.slice(i, i + 2500));
+  if (chunks.length > 40) return false; // 40 片約 100K 字元，夠 500 人群組；再大是總量問題
+  chunks.forEach(function (ch, i) { setProp(base + '_' + i, ch); });
+  setProp(base + '_CHUNKS', String(chunks.length));
+  try { props.deleteProperty(base); } catch (e) {}
+  for (let i = chunks.length; i < oldN; i++) { try { props.deleteProperty(base + '_' + i); } catch (e) {} }
+  return true;
+}
 function learnGroupAndMember(src) {
   // 群組和多人聊天室（room）都學：room 以前被當群組查核、卻永遠學不到
   // 名字，面板也管不到。LINE 兩種都有 summary/member 接口。
@@ -630,7 +663,7 @@ function learnGroupAndMember(src) {
   // 超過 Script Properties 單一值 9KB 上限時 setProp 會丟例外。
   // 丟例外就記 log 跳過這次學習，訊息照常處理。
   try {
-    let names = jsonProp('GROUP_NAMES', {});
+    let names = readChunkedJson('GROUP_NAMES');
     // 形狀不對（手動改壞成字串/陣列）時寫入會默默失效、每則訊息都重抓；
     // 當成空的重新學，寫回去就修好了。
     if (!names || typeof names !== 'object' || Array.isArray(names)) names = {};
@@ -642,13 +675,9 @@ function learnGroupAndMember(src) {
       if (g && g.groupName) {
         // 寫入前在鎖裡重讀合併：兩個新群組同時說話不能互相蓋掉。
         const wrote = withLock(function () {
-          const fresh = jsonProp('GROUP_NAMES', {});
-          const merged = (!fresh || typeof fresh !== 'object' || Array.isArray(fresh)) ? {} : fresh;
+          const merged = readChunkedJson('GROUP_NAMES');
           merged[chatId] = g.groupName;
-          const json = JSON.stringify(merged);
-          if (!fitsProp(json)) return false;
-          setProp('GROUP_NAMES', json);
-          return true;
+          return writeChunkedJson('GROUP_NAMES', merged);
         }, true);
         if (wrote) {
           markLearned(chatId);
@@ -664,19 +693,15 @@ function learnGroupAndMember(src) {
     }
     if (src.userId) {
       const key = 'GROUP_MEMBERS_' + chatId;
-      let members = jsonProp(key, {});
+      let members = readChunkedJson(key);
       if (!members || typeof members !== 'object' || Array.isArray(members)) members = {};
       if ((!members[src.userId] || stale(chatId + ':' + src.userId)) && !recentlyFailed('m:' + chatId + ':' + src.userId)) {
         const m = lineGet(kind + '/' + encodeURIComponent(chatId) + '/member/' + encodeURIComponent(src.userId), token);
         if (m && m.displayName) {
           const wroteM = withLock(function () {
-            const fresh = jsonProp(key, {});
-            const merged = (!fresh || typeof fresh !== 'object' || Array.isArray(fresh)) ? {} : fresh;
+            const merged = readChunkedJson(key);
             merged[src.userId] = m.displayName;
-            const json = JSON.stringify(merged);
-            if (!fitsProp(json)) return false;
-            setProp(key, json);
-            return true;
+            return writeChunkedJson(key, merged);
           }, true);
           if (wroteM) {
             markLearned(chatId + ':' + src.userId);
@@ -692,6 +717,8 @@ function learnGroupAndMember(src) {
     }
   } catch (e) {
     console.log('學習群組/成員失敗（不影響訊息處理）：' + e);
+    learnFailed('g:' + chatId);
+    if (src.userId) learnFailed('m:' + chatId + ':' + src.userId);
   }
 }
 
@@ -745,10 +772,12 @@ function setAllowedInner(groupId, userId, on) {
     catch (e) { corrupt = true; }
   }
   if (!map || corrupt) {
-    // 第一次建立名單：先把已知的成員全部設為開，再改這一個。
     map = {};
-    const members = jsonProp('GROUP_MEMBERS_' + groupId, {});
-    Object.keys(members).forEach(function (id) { map[id] = true; });
+    const members = readChunkedJson('GROUP_MEMBERS_' + groupId);
+    // 第一次建立：已知成員先設為開。名單損壞時畫面顯示全關，
+    // 種子也要全關，不然開一個人變成全部人開。
+    Object.keys(members).forEach(function (id) { map[id] = corrupt ? false : true; });
+    if (corrupt) Object.keys(map).forEach(function (id) { if (!map[id]) delete map[id]; });
   }
   if (on) map[userId] = true; else delete map[userId];
   setProp('ALLOW_' + groupId, JSON.stringify(map));
@@ -1699,7 +1728,9 @@ function youtubeVideoId(url) {
 }
 
 // ---------- webhook 入口 ----------
+let EXEC_START = 0;
 function doPost(e) {
+  EXEC_START = Date.now();
   console.log('Bot version: ' + SCRIPT_VERSION);
   const body = (e && e.postData && e.postData.contents) || '';
   try {
@@ -1730,8 +1761,18 @@ function doPost(e) {
       const src = ev.source || {};
       return src.type === 'user' && ownerId0 && src.userId === ownerId0;
     };
-    events.filter(function (ev) { return ev.type === 'postback' || isOwnerDm(ev); }).forEach(handleEvent);
-    events.filter(function (ev) { return ev.type !== 'postback' && !isOwnerDm(ev); }).forEach(handleEvent);
+    // 只把按鈕往前挪（跳過慢查核），擁有者 DM 不跳過群組事件：
+    // 群組 replyToken 不能等擁有者查核幾分鐘。擁有者 DM 與按鈕的
+    // 相對順序保留（先打的值不能被後按的按鈕清掉狀態）。
+    const ordered = [];
+    const deferred = [];
+    let seenPostbackOrOwner = false;
+    events.forEach(function (ev) {
+      if (ev.type === 'postback' || isOwnerDm(ev)) { ordered.push(ev); seenPostbackOrOwner = true; }
+      else if (!seenPostbackOrOwner) ordered.push(ev);
+      else deferred.push(ev);
+    });
+    ordered.concat(deferred).forEach(handleEvent);
   } catch (err) {
     console.log('doPost 錯誤: ' + err);
   }
@@ -1930,7 +1971,7 @@ function handleEventInner(ev) {
   const chatId = isGroup ? groupId : ('dm_' + (src.userId || ''));
   let senderName = '';
   if (isGroup && src.userId) {
-    senderName = (jsonProp('GROUP_MEMBERS_' + groupId, {})[src.userId]) || '';
+    senderName = (readChunkedJson('GROUP_MEMBERS_' + groupId)[src.userId]) || '';
   }
   // 記住這則訊息要在回覆指定查核「之後」：先記的話，清單滿的時候
   // 這則回覆會把被回覆的那則擠掉，查不到還說找不到。
@@ -1953,6 +1994,12 @@ function handleEventInner(ev) {
       return;
     }
 
+    // 引用但非查核的 DM 文字也是新意圖：清掉等輸入狀態，
+    // 不然下一句純文字被吃成設定值。
+    if (!isGroup && isOwner(src.userId, s) && msg.quotedMessageId &&
+        !(isMentioned(msg) || startsWithTrigger(text, s.triggers))) {
+      try { clearPanelState(src.userId); } catch (e) {}
+    }
     // 擁有者在 1:1 的面板操作（直接指令或接續輸入）
     if (!isGroup && isOwner(src.userId, s) && !msg.quotedMessageId) {
       // 回覆指定查核不能被面板等輸入狀態吃掉：按了更改提示詞又回覆
@@ -2204,6 +2251,9 @@ function handlePanelText(token, text, userId, s) {
     return true;
   }
 
+  // 等輸入中：直接指令字面值（提示詞/群組/字數 N）是設定值不是指令，
+  // 先讓接續輸入處理（取消除外，上面已處理）。
+  if (panelState(userId).step) return handlePanelAwait(token, text, userId, s);
   // 直接指令：字數 <數字>
   let m = text.match(/^字數\s+(\d+)$/);
   if (m) {
@@ -2228,7 +2278,9 @@ function handlePanelText(token, text, userId, s) {
     return true;
   }
 
-  // 接續輸入：前面按了按鈕，正在等這則訊息當作設定值
+  return false;
+}
+function handlePanelAwait(token, text, userId, s) {
   const st = panelState(userId);
   if (!st.step) return false;
 
@@ -2249,6 +2301,7 @@ function handlePanelText(token, text, userId, s) {
   }
 
   if (st.step === 'await_prompt') {
+    if (!text.trim()) { replyLine(token, '提示詞不能是空白。請傳送新的提示詞，或傳送「取消」離開。', s); return true; }
     try {
       setProp('SYSTEM_PROMPT', text);
     } catch (e) {
@@ -2322,11 +2375,18 @@ function handlePostback(ev) {
   // 同一個人 10 秒內重複同一個操作只算一次，不然切換開關會連翻兩次等於沒動。
   // 去重要在清狀態之前：第二下如果先清掉第一下剛建立的「等輸入」狀態，
   // 之後打的數字就變成查核問題，設定永遠存不進去。
-  const cache = CacheService.getScriptCache();
-  const pbKey = 'pb:' + userId + ':' + data;
-  if (cache.get(pbKey)) return;
-  cache.put(pbKey, '1', 2); // 只擋連點兩下；10 秒會擋住正常來回操作（回設定、切回來）
   if (['home','toggle','num','prompt','triggers','groups','group','user','all'].indexOf(p[1]) === -1) return;
+  // 無效/舊版按鈕不能清掉進行中的等輸入：先驗證再清狀態。
+  if (p[1] === 'toggle' && ['FETCH_LINK_TEXT','IMAGE','EXA','DARK_BG','VIDEO','SHOW_CHECKING','AUTO_CHECK','SHOW_SOURCES'].indexOf(p[2]) === -1) return;
+  if (p[1] === 'num' && ['AUTO_MIN_CHARS','MAX_REPLY_CHARS','MAX_OUTPUT_TOKENS','MAX_SEARCH_QUERY_CHARS','MAX_ANSWER_CHARS','MAX_SOURCES','REMEMBER_HOURS','REMEMBER_COUNT'].indexOf(p[2]) === -1) return;
+  if ((p[1] === 'user' && (!p[2] || !p[3])) || (p[1] === 'all' && !p[2])) return;
+  // 連點去重只擋改狀態的操作；導航（home/groups/group）來回點是正常操作。
+  if (['toggle','num','prompt','triggers','user','all'].indexOf(p[1]) !== -1) {
+    const cache = CacheService.getScriptCache();
+    const pbKey = 'pb:' + userId + ':' + data;
+    if (cache.get(pbKey)) return;
+    cache.put(pbKey, '1', 2);
+  }
   // 按了按鈕就表示換操作了，取消進行中的文字輸入
   clearPanelState(userId);
 
@@ -2511,7 +2571,7 @@ function flexBubble(headerText, headerSub, bodyContents, headerBtn, dark) {
 }
 
 function panelFlex(s) {
-  const groupNames = jsonProp('GROUP_NAMES', {});
+  const groupNames = readChunkedJson('GROUP_NAMES');
   const groupCount = Object.keys(groupNames).length;
   const monthlyOk = ensureMonthlyTrigger(); // 打開面板時檢查排程，不存在就建立
   const watchdogOk = ensureWatchdogTrigger(); // 守望者排程也一樣，打開面板時建立
@@ -2556,16 +2616,16 @@ function panelFlex(s) {
 }
 
 function groupListFlex(s, offset) {
-  const names = jsonProp('GROUP_NAMES', {});
+  const names = readChunkedJson('GROUP_NAMES');
   const ids = Object.keys(names);
   offset = Math.max(0, parseInt(offset, 10) || 0);
   if (offset >= ids.length && ids.length) offset = Math.floor((ids.length - 1) / 30) * 30;
   // Flex 卡片有大小上限：一頁 30 個，超過用下一頁按鈕，不要讓後面的群組永遠選不到。
   const shown = ids.slice(offset, offset + 30);
-  const nameCounts = {};
+  const nameCounts = Object.create(null);
   ids.forEach(function (gid) { const n = names[gid] || gid; nameCounts[n] = (nameCounts[n] || 0) + 1; });
   const rows = shown.map(function (gid) {
-    const members = jsonProp('GROUP_MEMBERS_' + gid, {});
+    const members = readChunkedJson('GROUP_MEMBERS_' + gid);
     const n = Object.keys(members).length;
     let label = names[gid] || gid;
     if (nameCounts[label] > 1) label = label + '（…' + gid.slice(-4) + '）'; // 同名群組/多人聊天室加尾碼分辨
@@ -2581,15 +2641,15 @@ function groupListFlex(s, offset) {
 }
 
 function memberFlex(groupId, s, offset, groupOffset) {
-  const names = jsonProp('GROUP_NAMES', {});
+  const names = readChunkedJson('GROUP_NAMES');
   const title = (names[groupId] || '群組') + ' · 自動查核對象';
-  const members = jsonProp('GROUP_MEMBERS_' + groupId, {});
+  const members = readChunkedJson('GROUP_MEMBERS_' + groupId);
   const ids = Object.keys(members);
   offset = Math.max(0, parseInt(offset, 10) || 0);
   if (offset >= ids.length && ids.length) offset = Math.floor((ids.length - 1) / 40) * 40;
   const shown = ids.slice(offset, offset + 40);
   // 同名成員加 id 尾碼分辨，不然會切錯人。
-  const nameCounts = {};
+  const nameCounts = Object.create(null);
   ids.forEach(function (uid) { const n = members[uid] || uid; nameCounts[n] = (nameCounts[n] || 0) + 1; });
   const rows = shown.map(function (uid) {
     let label = members[uid] || uid;
@@ -2733,6 +2793,12 @@ function verifyModelCode(name, key) {
   }
 }
 
+// 每月通知推播失敗不能默默消失（下次檢查是一個月後）：存起來，
+// 守望者下次跑時補推。
+function monthlyPush(ownerId, message) {
+  if (!ownerId) return;
+  if (!pushLine(ownerId, message)) safeSetProp('MONTHLY_NOTICE_PENDING', message.slice(0, 900));
+}
 function monthlyModelCheck() {
   const s = settings();
   const key = propTrim('GEMINI_API_KEY', '');
@@ -2744,14 +2810,15 @@ function monthlyModelCheck() {
     // 每月實際打一次確認；只有永久性失敗（404、非金鑰 403、limit: 0）才換，
     // 429/5xx 是暫時的，不換。
     const primaryCheck = names.indexOf(s.model) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.model, key);
+    const projectBlocked = /free tier is not available|FREE_TIER_VERIFICATION|reported as leaked|API_KEY|API key/i;
     const primaryDead = !primaryCheck.ok && (primaryCheck.code === 404 ||
-      (primaryCheck.code === 403 && !/API_KEY|API key/i.test(primaryCheck.body || '')) ||
+      (primaryCheck.code === 403 && !projectBlocked.test(primaryCheck.body || '')) ||
       (primaryCheck.code === 429 && /limit:\s*0\b/.test(primaryCheck.body || '')));
     if (names.indexOf(s.model) === -1 || primaryDead) {
       // 不能挑到備用模型那個：主要=備用時守望者會拿 20 次/天的主要模型
       // 每 30 分鐘測一次，上午就燒光。驗證最多試 3 個，免得每月檢查
       // 跟名單下載一起超過 6 分鐘執行上限。
-      const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback; }).slice(0, 3);
+      const cands = rankFlashModels(models, false).filter(function (n) { return n !== s.fallback && n !== s.model; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
@@ -2759,13 +2826,13 @@ function monthlyModelCheck() {
       if (picked) {
         console.log('每月模型檢查：' + s.model + ' 已退役，換成 ' + picked);
         if (!safeSetProp('GEMINI_MODEL', picked)) {
-          if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
-        } else if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
+          if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
+        } else if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新主要模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.model + ' 已退役，但找不到可用的 Flash 模型');
         // 換不了要通知擁有者：不然接下來一個月回答全走備用模型，沒人知道。
-        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，但找不到可用的新模型，回答會先用備用模型，請檢查。');
+        if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：主要模型 ' + s.model + ' 已退役，但找不到可用的新模型，回答會先用備用模型，請檢查。');
       }
     } else {
       console.log('每月模型檢查：主要模型 ' + s.model + ' 還在，不換');
@@ -2773,11 +2840,14 @@ function monthlyModelCheck() {
 
     const fallbackCheck = names.indexOf(s.fallback) === -1 ? { ok: false, code: 404, body: '' } : verifyModelCode(s.fallback, key);
     const fallbackDead = !fallbackCheck.ok && (fallbackCheck.code === 404 ||
-      (fallbackCheck.code === 403 && !/API_KEY|API key/i.test(fallbackCheck.body || '')) ||
+      (fallbackCheck.code === 403 && !projectBlocked.test(fallbackCheck.body || '')) ||
       (fallbackCheck.code === 429 && /limit:\s*0\b/.test(fallbackCheck.body || '')));
+    if (!primaryCheck.ok && primaryCheck.code === 403 && projectBlocked.test(primaryCheck.body || '')) {
+      monthlyPush(s.ownerId, '查核機器人每月檢查：Gemini 回 403，問題在專案/金鑰（免費層資格或金鑰被封），不是模型退役，請檢查 Google Cloud 專案。');
+    }
     if (names.indexOf(s.fallback) === -1 || fallbackDead || s.fallback === propTrim('GEMINI_MODEL', s.model) || s.fallback.toLowerCase().indexOf('lite') === -1) {
       const currentPrimary = propTrim('GEMINI_MODEL', s.model);
-      const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary; }).slice(0, 3);
+      const cands = rankFlashModels(models, true).filter(function (n) { return n !== currentPrimary && n !== s.fallback; }).slice(0, 3);
       let picked = '';
       for (let i = 0; i < cands.length; i++) {
         if (verifyModel(cands[i], key)) { picked = cands[i]; break; }
@@ -2785,25 +2855,25 @@ function monthlyModelCheck() {
       if (picked) {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，換成 ' + picked);
         if (!safeSetProp('GEMINI_MODEL_FALLBACK', picked)) {
-          if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
-        } else if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
+          if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，找到 ' + picked + ' 但寫入設定失敗，請檢查指令碼屬性。');
+        } else if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，已換成 ' + picked + '。');
         if (!GEMINI_FREE_LIMITS[picked]) console.log('警告：新備用模型 ' + picked + ' 不在免費額度表裡，429 分類只能看回應標記，請更新 GEMINI_FREE_LIMITS。');
       } else {
         console.log('每月模型檢查：' + s.fallback + ' 已退役，但找不到可用的 Flash-Lite 模型');
-        if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，但找不到可用的新模型，請檢查。');
+        if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：備用模型 ' + s.fallback + ' 已退役，但找不到可用的新模型，請檢查。');
       }
     } else {
       console.log('每月模型檢查：備用模型 ' + s.fallback + ' 還在，不換');
     }
   } else {
     console.log('每月模型檢查：拿不到模型清單，這次不換模型');
-    if (s.ownerId) pushLine(s.ownerId, '查核機器人每月檢查：拿不到模型清單，這次沒有檢查模型有沒有退役。下個月會再試；如果回答開始變慢或出錯，請檢查設定。');
+    if (s.ownerId) monthlyPush(s.ownerId, '查核機器人每月檢查：拿不到模型清單，這次沒有檢查模型有沒有退役。下個月會再試；如果回答開始變慢或出錯，請檢查設定。');
   }
 
   // 同一次每月檢查也更新不可靠來源名單（失敗不影響模型檢查；模型清單拿不到時也要更新）。
   // 更新失敗要通知擁有者：不然名單默默停在舊版幾個月，沒人知道。
   if (!updateCredibilityLists() && s.ownerId) {
-    pushLine(s.ownerId, '查核機器人每月檢查：不可靠來源名單更新失敗，繼續用舊名單。可能是來源網站掛了或清單格式變了，請檢查執行紀錄。');
+    monthlyPush(s.ownerId, '查核機器人每月檢查：不可靠來源名單更新失敗，繼續用舊名單。可能是來源網站掛了或清單格式變了，請檢查執行紀錄。');
   }
 }
 
@@ -3023,6 +3093,8 @@ function watchdogAlert(ownerId, message, kind) {
 
 function watchdogCheck() {
   const s = settings();
+  const pendingNotice = prop('MONTHLY_NOTICE_PENDING', '');
+  if (pendingNotice && s.ownerId && pushLine(s.ownerId, pendingNotice)) safeSetProp('MONTHLY_NOTICE_PENDING', '');
   const key = propTrim('GEMINI_API_KEY', '');
   if (!key) {
     // 沒設金鑰 = 機器人不能查核，不要 ping Healthchecks 假裝健康：
@@ -3061,7 +3133,7 @@ function watchdogCheck() {
     const cur = Math.min(numProp('WATCHDOG_FAILS', 0), 2);
     // 交替好壞：成功不能把 1 清成 0，不然永遠湊不到 2 次不警報。
     // 上次失敗超過 2 小時才算真的恢復、歸零。
-    const fails = (cur >= 2 || Date.now() - lastFail > 2 * 3600000) ? Math.max(0, cur - 1) : cur;
+    const fails = (cur >= 2 || lastFail > Date.now() || Date.now() - lastFail > 2 * 3600000) ? Math.max(0, cur - 1) : cur;
     safeSetProp('WATCHDOG_FAILS', String(fails));
     safeSetProp('WATCHDOG_LAST_OK', new Date().toISOString());
     if (fails < 2) pingHealthchecks(); // 恢復了立刻報平安，不要等下一個 15 分鐘
@@ -3445,7 +3517,7 @@ function askGemini(question, media, s, searchQuery) {
   // -3（思考吃光輸出額度、沒寫出字）也換備用模型試：可能是主要模型的
   // 思考預算問題，備用模型寫得出來。-2（安全擋下）不換，換了多半也擋。
   const retryable = res.code === 429 || res.code === 404 || res.code === 0 || res.code === -3 || res.code >= 500 ||
-    ((res.code === 400 || res.code === 403) && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED/i.test(res.body || ''));
+    ((res.code === 400 || res.code === 403) && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED|reported as leaked/i.test(res.body || ''));
   if (retryable && fallback && fallback !== primary) {
     console.log('主要模型 ' + primary + ' 失敗 (' + res.code + ')，改用備用模型 ' + fallback);
     // 主要模型 400/403 時，callGeminiModel 已經拿掉搜尋工具重試過了；
@@ -3506,20 +3578,21 @@ function callGeminiModel(model, key, question, media, s, useTools, raw) {
   // 429 保留重試（免費版 grounding 就是 429）。400/403 要內文提到
   // tool/search/grounding 才重試。
   const toolRelated = res.code === 429 || /tool|search|grounding/i.test(res.body || '');
-  if (useTools && !dailyQuota && toolRelated && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED/i.test(res.body)) {
+  if (useTools && !dailyQuota && toolRelated && (res.code === 400 || res.code === 403 || res.code === 429) && res.body && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED|reported as leaked/i.test(res.body)) {
     console.log(res.code + '，改用無搜尋重試');
     let res2 = tryOnce(model, key, question, media, false, s, raw);
     res2.toolFailed = true;
     if (!res2.ok && (res2.code === 0 || res2.code >= 500)) {
       Utilities.sleep(2000);
       res2 = tryOnce(model, key, question, media, false, s, raw);
+      res2.toolFailed = true;
     }
     if (res2.ok) {
       res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
       return res2;
     }
     // 無搜尋重試的錯誤蓋掉原本錯誤時，保留比較能換備用的那個
-    if ((res.code === 429 || res.code === 404) && res2.code !== 429 && res2.code !== 404) return res;
+    if ((res.code === 429 || res.code === 404) && res2.code !== 429 && res2.code !== 404) { res.toolFailed = true; return res; }
     return res2;
   }
   // 503 / 5xx / 連不上：Google 那邊暫時太忙，通常幾秒就好。
@@ -3531,9 +3604,10 @@ function callGeminiModel(model, key, question, media, s, useTools, raw) {
     const res3 = tryOnce(model, key, question, media, useTools, s, raw);
     if (!res3.ok && useTools && (res3.code === 429 || res3.code === 400 || res3.code === 403) &&
         (res3.code === 429 || /tool|search|grounding/i.test(res3.body || '')) &&
-        !isDailyQuota429(res3) && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED/i.test(res3.body || '')) {
+        !isDailyQuota429(res3) && !/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED|reported as leaked/i.test(res3.body || '')) {
       const res4 = tryOnce(model, key, question, media, false, s, raw);
       if (res4.ok) { res4.text += '\n\n（這次無法即時搜尋，內容請再確認）'; return res4; }
+      res4.toolFailed = true;
       return res4;
     }
     return res3;
@@ -3546,8 +3620,10 @@ let GEMINI_DEADLINE = 0;
 function tryOnce(model, key, question, media, useTools, s, raw) {
   // 一次執行最多 6 分鐘：重試鏈（讀媒體+主要+備用+工具重試）不能無限疊。
   // 第一次 Gemini 呼叫起算 270 秒，超過就不再打新的，留時間回覆錯誤訊息。
-  if (!GEMINI_DEADLINE) GEMINI_DEADLINE = Date.now() + 270000;
-  else if (Date.now() > GEMINI_DEADLINE) return { ok: false, code: 0, body: 'deadline' };
+  // 截止時間以執行開始起算（抓連結/YouTube 也吃 6 分鐘上限），
+  // 不是第一次 Gemini 呼叫：不然慢連結後截止點落在執行被殺之後。
+  if (!GEMINI_DEADLINE) GEMINI_DEADLINE = Math.min(Date.now() + 270000, (EXEC_START || Date.now()) + 330000);
+  if (Date.now() > GEMINI_DEADLINE) return { ok: false, code: 0, body: 'deadline' };
   s = s || settings();
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent'; // 金鑰放標頭，見下面 headers
 
@@ -3573,7 +3649,10 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
       contentType: 'application/json',
       headers: { 'x-goog-api-key': key },
       payload: JSON.stringify(payload),
-      muteHttpExceptions: true
+      muteHttpExceptions: true,
+      // 在飛的 fetch 也要受截止約束：不設 timeoutSeconds 預設 360 秒，
+      // 慢呼叫會拖到執行被殺、連錯誤訊息都回不了。
+      timeoutSeconds: Math.max(1, Math.ceil((GEMINI_DEADLINE - Date.now()) / 1000))
     });
   } catch (err) {
     console.log('Gemini 連線失敗: ' + err);
@@ -3708,7 +3787,7 @@ function friendlyGeminiError(code, body, model) {
     }
     return '免費額度暫時用完了，等一會兒再試，如果還是不行就明天再試。';
   }
-  if (/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED/i.test(body || '')) return 'Gemini 金鑰無效或已過期，請管理員檢查 GEMINI_API_KEY 設定。';
+  if (/API_KEY_INVALID|API key not valid|API key expired|API_KEY_EXPIRED|reported as leaked/i.test(body || '')) return 'Gemini 金鑰無效或已過期，請管理員檢查 GEMINI_API_KEY 設定。';
   if (code === 404) return '模型名稱可能已退役，機器人會在每月檢查時自動換一個新的模型。';
   if (code) return '查核服務出錯了（' + code + '），晚點再試。';
   return '查核服務暫時連不上，晚點再試一次。';

@@ -4052,13 +4052,13 @@ t('304. round2: TRIGGERS commas-only falls back to defaults', () => {
   assert(e.sb.settings().triggers.length > 0, 'defaults restored');
 });
 
-t('305. round2: corrupt allow-list re-seeds known members on fix', () => {
+t('305. corrupt allow-list fix keeps displayed all-off state', () => {
   const e = fresh();
   e.props.set('GROUP_MEMBERS_G1', JSON.stringify({ Ua: 'A', Ub: 'B' }));
   e.props.set('ALLOW_G1', 'not-json');
   e.sb.setAllowed('G1', 'Ua', false);
   const map = JSON.parse(e.props.get('ALLOW_G1'));
-  eq(map.Ub, true, 'other known member re-seeded on');
+  assert(!map.Ub, 'corrupt list displayed all-off: others stay off');
   assert(!map.Ua, 'toggled member off');
 });
 
