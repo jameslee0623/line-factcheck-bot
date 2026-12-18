@@ -1241,7 +1241,7 @@ function linkEnrichment(url, s, messageText) {
   // 只看開頭：文章中段提到這些詞是內容，不是牆。
   if (page && page.length < 1500 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
-  if (page && page.length < 80) page = ''; // 只有導覽/Loading 的空殼不是文章
+  if (page && page.length < 30) page = ''; // 只有導覽/Loading 的空殼不是文章
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
