@@ -849,7 +849,7 @@ t('55. panel has no model section', () => {
 t('56. flex reply fails -> text fallback has no model command', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
@@ -928,7 +928,7 @@ t('62. panel value texts are one line (maxLines 1)', () => {
     }
   })(card);
   assert(vals.length > 0, 'value texts found');
-  vals.forEach(v => eq(v.maxLines, 1, 'value one line: ' + (v.text || '').slice(0, 20)));
+  vals.forEach(v => { if (v.text.indexOf('?查') !== 0) eq(v.maxLines, 1, 'value one line: ' + (v.text || '').slice(0, 20)); }); // 觸發詞列故意換行顯示全
 });
 
 t('63. copy card has clipboard action with current value', () => {
@@ -967,7 +967,7 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
   assert(dump.indexOf('版本 1.3.16') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
@@ -1177,13 +1177,13 @@ t('83. panel and fallback show Exa status', () => {
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   const dumpOff = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
   assert(dumpOff.indexOf('即時搜尋 (Exa)') !== -1, 'row present');
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   const fallbackOff = e.replies[1].messages[0].text;
-  assert(fallbackOff.indexOf('即時搜尋：關') !== -1, 'off without key');
+  assert(fallbackOff.indexOf('即時搜尋：未設金鑰') !== -1, 'off without key');
   const e2 = fresh();
   setProps(e2, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', EXA_API_KEY: 'exa-test' });
-  e2.state.replyCode = 500;
+  e2.state.replyCode = 400;
   e2.sb.handleEvent(msgEv({ text: '設定' }));
   const fallbackOn = e2.replies[1].messages[0].text;
   assert(fallbackOn.indexOf('即時搜尋：開') !== -1, 'on with key');
@@ -1914,7 +1914,7 @@ t('135. video answer falls back to push when the reply fails', () => {
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
   eq(e.pushes.length, 1, 'one push fallback');
   eq(e.pushes[0].to, 'Uowner', 'push goes to the 1:1 user');
@@ -2583,7 +2583,7 @@ t('182. push fallback truncates a 6000-char answer to 5000 incl. marker', () => 
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.state.gemini = () => e.resp(200, e.geminiOk('答'.repeat(6000), []));
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
   eq(e.pushes.length, 1, 'one push fallback');
@@ -2703,7 +2703,7 @@ t('191. video too big: error message falls back to push when the reply fails', (
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.state.videoBytes = 21 * 1024 * 1024;
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
   eq(e.pushes.length, 1, 'one push fallback');
@@ -2715,7 +2715,7 @@ t('192. video download fails: error message falls back to push when the reply fa
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.state.imageOk = false;
   e.sb.handleEvent(msgEv({ message: { type: 'video', id: 'vid1' } }));
   eq(e.pushes.length, 1, 'one push fallback');
@@ -3799,7 +3799,7 @@ t('283. text answer falls back to push when the reply token is rejected', () => 
   e.props.set('GEMINI_API_KEY', 'k');
   e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
   e.props.set('OWNER_USER_ID', 'Uowner');
-  e.state.replyCode = 500;
+  e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '查 吃大蒜可以治百病是真的嗎' }));
   eq(e.pushes.length, 1, 'one push fallback');
   assert(e.pushes[0].messages[0].text.indexOf('查核答案') !== -1, 'push carries the answer');

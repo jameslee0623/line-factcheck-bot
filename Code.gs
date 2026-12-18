@@ -116,7 +116,7 @@ const USAGE = '我是查核小幫手。用法：\n'
   + '• 貼文章連結，我會幫你查證\n'
   + '• 輸入「查」+ 想問的內容，例如：查 台積電要被美國罰款是真的嗎\n'
   + '• 在群組 @ 我也可以\n'
-  + '• 傳送「設定」可以改提示詞等設定（只有擁有者）';
+  + '• 在跟我的私聊傳送「設定」可以改提示詞等設定（只有擁有者）';
 
 // 加入群組時打招呼，讓大家知道機器人來了。
 const JOIN_HELLO = '大家好，我是查核小幫手。長訊息和連結我會自動查核；想查某則訊息，就回覆它並 @ 我。';
@@ -1919,7 +1919,7 @@ function handlePanelText(token, text, userId, s) {
     }
     clearPanelState(userId);
     setProp('AUTO_MIN_CHARS', n);
-    replyMessages(token, [{ type: 'text', text: '自動查核字數下限改成 ' + n + ' 字。' }, panelFlex(settings())]);
+    replyConfirm(token, '自動查核字數下限改成 ' + n + ' 字。', s);
     return true;
   }
   if (text === '群組') {
@@ -1929,7 +1929,7 @@ function handlePanelText(token, text, userId, s) {
   }
   if (text === '提示詞') {
     savePanelState(userId, { step: 'await_prompt' });
-    replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。', s.systemPrompt, '複製目前提示詞', s.dark));
+    replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark));
     return true;
   }
 
@@ -1964,7 +1964,7 @@ function handlePanelText(token, text, userId, s) {
       return true;
     }
     clearPanelState(userId);
-    replyMessages(token, [{ type: 'text', text: '提示詞已更新。' }, panelFlex(settings())]);
+    replyConfirm(token, '提示詞已更新。', s);
     return true;
   }
   if (st.step === 'await_number') {
@@ -1978,7 +1978,7 @@ function handlePanelText(token, text, userId, s) {
     }
     setProp(st.key, n);
     clearPanelState(userId);
-    replyMessages(token, [{ type: 'text', text: '已更新。' }, panelFlex(settings())]);
+    replyConfirm(token, '已更新。', s);
     return true;
   }
   if (st.step === 'await_triggers') {
@@ -1994,7 +1994,7 @@ function handlePanelText(token, text, userId, s) {
     }
     setProp('TRIGGERS', list.join(','));
     clearPanelState(userId);
-    replyMessages(token, [{ type: 'text', text: '觸發詞改成：' + list.join('、') + '。' }, panelFlex(settings())]);
+    replyConfirm(token, '觸發詞改成：' + list.join('、') + '。', s);
     return true;
   }
   return false;
@@ -2071,20 +2071,20 @@ function handlePostback(ev) {
   }
   if (p[1] === 'prompt') {
     savePanelState(userId, { step: 'await_prompt' });
-    replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。', s.systemPrompt, '複製目前提示詞', s.dark));
+    replyFlex(token, copyFlex('更改提示詞', '點下面複製目前的提示詞，貼到輸入框再改，傳送給我。傳送「取消」可以離開。{ANSWER_LIMIT} 是回答字數上限的記號，不要刪掉。', prop('SYSTEM_PROMPT', SYSTEM_PROMPT_DEFAULT), '複製目前提示詞', s.dark));
     return;
   }
   if (p[1] === 'triggers') {
     savePanelState(userId, { step: 'await_triggers' });
-    replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,?fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark));
+    replyFlex(token, copyFlex('更改觸發詞', '點下面複製目前的觸發詞，貼到輸入框再改，傳送給我（用逗號分開，例如：查,?fact,幫我查）。傳送「取消」可以離開。', s.triggers.join(','), '複製目前觸發詞', s.dark, '觸發詞'));
     return;
   }
   if (p[1] === 'groups') {
-    replyFlex(token, groupListFlex(s));
+    replyFlex(token, groupListFlex(s, p[2]));
     return;
   }
   if (p[1] === 'group') {
-    replyFlex(token, memberFlex(p[2] || '', s));
+    replyFlex(token, memberFlex(p[2] || '', s, p[3]));
     return;
   }
   if (p[1] === 'user') {
@@ -2125,14 +2125,18 @@ function flexUriBtn(label, uri) {
   return { type: 'button', style: 'secondary', height: 'sm', action: { type: 'uri', label: label, uri: uri } };
 }
 
-function flexRow(label, value, btn, dark) {
+function flexRow(label, value, btn, dark, opts) {
+  opts = opts || {};
   const labelText = { type: 'text', text: label, size: 'sm', flex: 2, gravity: 'center', maxLines: 1 };
   if (dark) labelText.color = '#f0f0f0';
-  // 開關是「關」時用紅色顯示，一眼就能看到哪個功能是關的。
-  const valueColor = value === '關' ? (dark ? '#ff7070' : '#cc0000') : (dark ? '#bbbbbb' : '#888888');
+  // 開關是「關」時用紅色顯示。只看值會誤判：觸發詞剛好叫「關」不是關閉。
+  const isOff = opts.isOff !== undefined ? opts.isOff : value === '關';
+  const valueColor = isOff ? (dark ? '#ff7070' : '#cc0000') : (dark ? '#bbbbbb' : '#888888');
+  const valueText = { type: 'text', text: value, size: 'sm', color: valueColor, flex: 2, wrap: true, gravity: 'center' };
+  if (!opts.wrap) valueText.maxLines = 1;
   const c = [
     labelText,
-    { type: 'text', text: value, size: 'sm', color: valueColor, flex: 2, wrap: true, gravity: 'center', maxLines: 1 }
+    valueText
   ];
   if (btn) c.push(btn);
   return { type: 'box', layout: 'horizontal', spacing: 'sm', contents: c };
@@ -2150,7 +2154,8 @@ function flexSep() {
 // 一張小卡片：說明 + 目前的值 + 一個複製按鈕。
 // LINE 沒辦法直接把文字預填進輸入框，點複製再貼上改是最接近的做法。
 // 目前的值也印在卡片上，舊版 LINE 不能用複製按鈕時，長按文字也可以複製。
-function copyFlex(title, instruction, currentText, copyLabel, dark) {
+function copyFlex(title, instruction, currentText, copyLabel, dark, noun) {
+  noun = noun || '值';
   const instructionText = { type: 'text', text: instruction, size: 'sm', wrap: true };
   if (dark) instructionText.color = '#f0f0f0';
   // 太長的提示詞塞進卡片（印一次 + 複製文字一次）會讓整張卡被 LINE 拒絕，
@@ -2158,7 +2163,7 @@ function copyFlex(title, instruction, currentText, copyLabel, dark) {
   const tooLong = currentText.length > 1000;
   const contents = [
     instructionText,
-    { type: 'text', text: tooLong ? currentText.slice(0, 500) + '…（太長，只顯示開頭；請直接傳送新的提示詞給我，或到指令碼屬性改）' : currentText, size: 'sm', color: dark ? '#bbbbbb' : '#888888', wrap: true }
+    { type: 'text', text: tooLong ? safeSlice(currentText, 500) + '…（太長，只顯示開頭；請直接傳送新的' + noun + '給我，或到指令碼屬性改）' : currentText, size: 'sm', color: dark ? '#bbbbbb' : '#888888', wrap: true }
   ];
   if (!tooLong) {
     contents.push({ type: 'button', style: 'primary', height: 'sm', action: { type: 'clipboard', label: copyLabel, clipboardText: currentText } });
@@ -2210,13 +2215,13 @@ function panelFlex(s) {
       flexRow('資料來源清單', s.showSources ? '開' : '關', flexBtn('切換', 'panel:toggle:SHOW_SOURCES'), s.dark),
       flexRow('有字圖片', s.image ? '開' : '關', flexBtn('切換', 'panel:toggle:IMAGE'), s.dark),
       flexRow('影片檔案', s.video ? '開' : '關', flexBtn('切換', 'panel:toggle:VIDEO'), s.dark),
-      flexRow('影片連結', '只有 YouTube', null, s.dark),
+      flexRow('影片連結', '只有 YouTube', null, s.dark, { isOff: false }),
       flexRow('群組查詢中提示', s.showChecking ? '開' : '關', flexBtn('切換', 'panel:toggle:SHOW_CHECKING'), s.dark),
-      flexRow('手動觸發', s.triggers.join(' / '), flexBtn('更改', 'panel:triggers'), s.dark)
+      flexRow('手動觸發', s.triggers.join(' / '), flexBtn('更改', 'panel:triggers'), s.dark, { isOff: false, wrap: true })
     ], s.dark),
     flexSep(),
     flexSection('查核提示詞', [
-      { type: 'text', text: s.systemPrompt.slice(0, 60) + '…', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true, maxLines: 1 },
+      { type: 'text', text: safeSlice(s.systemPrompt, 60) + '…', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true, maxLines: 1 },
       flexBtn('更改提示詞', 'panel:prompt')
     ], s.dark),
     flexSep(),
@@ -2240,11 +2245,12 @@ function panelFlex(s) {
   ], flexUriBtn('❤️ 支持專案', 'https://ko-fi.com/jameslee0623'), s.dark);
 }
 
-function groupListFlex(s) {
+function groupListFlex(s, offset) {
   const names = jsonProp('GROUP_NAMES', {});
   const ids = Object.keys(names);
-  // Flex 卡片有大小上限：群組太多整張卡會被 LINE 拒絕，面板打不開。
-  const shown = ids.slice(0, 30);
+  offset = Math.max(0, parseInt(offset, 10) || 0);
+  // Flex 卡片有大小上限：一頁 30 個，超過用下一頁按鈕，不要讓後面的群組永遠選不到。
+  const shown = ids.slice(offset, offset + 30);
   const rows = shown.map(function (gid) {
     const members = jsonProp('GROUP_MEMBERS_' + gid, {});
     const n = Object.keys(members).length;
@@ -2253,28 +2259,32 @@ function groupListFlex(s) {
   if (!rows.length) {
     rows.push({ type: 'text', text: '還沒有群組記錄。群組裡有人說話後，群組才會出現在這裡。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
   }
-  if (ids.length > shown.length) {
-    rows.push({ type: 'text', text: '只顯示前 ' + shown.length + ' 個群組（共 ' + ids.length + ' 個）。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
-  }
+  if (offset > 0) rows.push(flexBtn('上一頁', 'panel:groups:' + Math.max(0, offset - 30)));
+  if (offset + shown.length < ids.length) rows.push(flexBtn('下一頁（共 ' + ids.length + ' 個群組）', 'panel:groups:' + (offset + 30)));
   rows.push(flexBtn('回設定', 'panel:home'));
   return flexBubble('選擇群組', '先選群組，再選成員', rows, null, s.dark);
 }
 
-function memberFlex(groupId, s) {
+function memberFlex(groupId, s, offset) {
   const names = jsonProp('GROUP_NAMES', {});
   const title = (names[groupId] || '群組') + ' · 自動查核對象';
   const members = jsonProp('GROUP_MEMBERS_' + groupId, {});
   const ids = Object.keys(members);
-  const shown = ids.slice(0, 40);
+  offset = Math.max(0, parseInt(offset, 10) || 0);
+  const shown = ids.slice(offset, offset + 40);
+  // 同名成員加 id 尾碼分辨，不然會切錯人。
+  const nameCounts = {};
+  ids.forEach(function (uid) { const n = members[uid] || uid; nameCounts[n] = (nameCounts[n] || 0) + 1; });
   const rows = shown.map(function (uid) {
-    return flexRow(members[uid] || uid, isAllowed(groupId, uid) ? '開' : '關', flexBtn('切換', 'panel:user:' + groupId + ':' + uid), s.dark);
+    let label = members[uid] || uid;
+    if (nameCounts[label] > 1) label = label + '（…' + uid.slice(-4) + '）';
+    return flexRow(label, isAllowed(groupId, uid) ? '開' : '關', flexBtn('切換', 'panel:user:' + groupId + ':' + uid), s.dark);
   });
   if (!rows.length) {
     rows.push({ type: 'text', text: '這個群組還沒有成員記錄。有人說話後，名字才會出現在這裡。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
   }
-  if (ids.length > shown.length) {
-    rows.push({ type: 'text', text: '只顯示前 ' + shown.length + ' 位成員（共 ' + ids.length + ' 位）；全部開啟/關閉對所有人有效。', size: 'sm', color: s.dark ? '#bbbbbb' : '#888888', wrap: true });
-  }
+  if (offset > 0) rows.push(flexBtn('上一頁', 'panel:group:' + groupId + ':' + Math.max(0, offset - 40)));
+  if (offset + shown.length < ids.length) rows.push(flexBtn('下一頁（共 ' + ids.length + ' 位成員）', 'panel:group:' + groupId + ':' + (offset + 40)));
   rows.push(flexBtn('全部開啟', 'panel:all:' + groupId + ':on'));
   rows.push(flexBtn('全部關閉', 'panel:all:' + groupId + ':off'));
   rows.push(flexBtn('回群組列表', 'panel:groups'));
@@ -2766,23 +2776,28 @@ function ensureWatchdogTrigger() {
 // 模型自己寫的「資料來源：」清單編號常常對不上（會漏 [1]、多出沒引用的編號），
 // 機器人有真正的來源時，先把模型寫的那段拿掉，再附上真正的清單。
 function stripModelSources(text) {
-  // 模型自己寫的來源清單有幾種開頭寫法，都要拿掉，機器人附真的清單。
-  const m = (text || '').match(/(^|\n)\s*(資料來源|參考資料)\s*[：:]/);
-  if (!m) return text;
-  // 回答第一行就寫「資料來源：衛生署指出…」是內容不是清單：後面沒有
-  // 清單形狀的行（- 開頭或帶網址）就不切。
-  if (m.index === 0 && !/\n\s*(-|https?:\/\/)/.test(text)) return text;
-  let body = text.slice(0, m.index).trim();
-  // 清單後面接的系統註記（截斷/被擋/無法搜尋）要留著，不能跟清單一起切掉。
-  const tail = text.slice(m.index);
-  const note = tail.match(/（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）/);
-  if (note) body = (body ? body + '\n' : '') + note[0];
-  return body;
+  // 模型自己寫的來源清單有幾種開頭寫法（**資料來源：**、## 資料來源如下：）
+  // 都要拿掉，機器人附真的清單。但只有後面真的是清單形狀（- 開頭、
+  // 編號、帶網址）才切：正文裡「參考資料：疾管署指出…」是內容，不能切掉後半。
+  const t = text || '';
+  const re = /(^|\n)[#>*\s]*(資料來源|參考資料)(如下)?\s*\*{0,2}\s*[：:]/g;
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    const tail = t.slice(m.index + m[0].length);
+    if (!/(^|\n)\s*(-|\d+[.、]|https?:\/\/)/.test(tail)) continue;
+    let body = t.slice(0, m.index).trim();
+    // 清單後面接的系統註記（截斷/被擋/無法搜尋）要留著，不能跟清單一起切掉。
+    const note = tail.match(/（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）/);
+    if (note) body = (body ? body + '\n' : '') + note[0];
+    return body;
+  }
+  return text;
 }
 
 function formatSourceList(items) {
   return items.map(function (it, i) {
-    const t = (it.title || '').trim();
+    // 標題限長、壓一行：超長 SEO 標題會讓來源清單爆掉被截斷切一半。
+    const t = safeSlice((it.title || '').replace(/\s+/g, ' ').trim(), 60);
     return '- ' + (t ? t + '：' : '') + it.url + ' [' + (i + 1) + ']';
   }).join('\n');
 }
@@ -2792,33 +2807,58 @@ function formatSourceList(items) {
 // 數量是面板設定：超過就只取前面幾則（沒有搜尋時 Gemini 自己附的來源也一樣）。
 // 清單關掉時，內文的 [1]、[2] 也一起拿掉，不然編號指不到清單會讓人困惑；
 // 只有 1 到 20 的編號才拿掉，年份 [2024] 和內容數字 [42] 不動。
+function citationNums(nums) {
+  // [1,2]、[1-3]、[1、2] 都展開成編號陣列；解不出來回 null。
+  const out = [];
+  const parts = String(nums).split(/[,、]/);
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i].trim();
+    if (!p) continue;
+    const range = p.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (range) {
+      const a = parseInt(range[1], 10), b = parseInt(range[2], 10);
+      if (b - a > 20) return null;
+      for (let v = a; v <= b; v++) out.push(v);
+    } else if (/^\d+$/.test(p)) out.push(parseInt(p, 10));
+    else return null;
+  }
+  return out.length ? out : null;
+}
 function stripCitationMarkers(text) {
   // 只拿掉像引用編號的（1–20，來源最多 10 則）：[42] 這種可能是
   // 回答內容本身的數字（公車路線、條文編號），不要吃掉。
-  return (text || '').replace(/\[([\d,\s]+)\]/g, function (m, nums) {
-    const all = nums.split(',').every(function (n) {
-      const v = parseInt(n.trim(), 10);
-      return v >= 1 && v <= 20;
-    });
-    return all ? '' : m;
+  return (text || '').replace(/[\[［【]([\d,、\s-]+)[\]］】]/g, function (m, nums) {
+    const list = citationNums(nums);
+    if (!list) return m;
+    return list.every(function (v) { return v >= 1 && v <= 20; }) ? '' : m;
   }).replace(/ +([，。、；：！？])/g, '$1').replace(/  +/g, ' ').trim();
 }
-function attachSources(text, items, limit, showSources) {
+function attachSources(text, items, limit, showSources, indexMap) {
   if (!showSources) return stripCitationMarkers(stripModelSources(text));
   items = (items || []).slice(0, limit || (items || []).length);
   // 沒有真來源時，模型自己編的 [1] 編號和來源清單也要拿掉，不能留著騙人。
   if (!items.length) return stripCitationMarkers(stripModelSources(text));
   // 指到清單外的編號（清單 3 則、內文寫 [7]）也要拿掉，不然編號指到空氣。
-  const body = stripModelSources(text).replace(/\[([\d,\s]+)\]/g, function (m, nums) {
-    const ok = nums.split(',').every(function (n) {
-      const v = parseInt(n.trim(), 10);
-      return v >= 1 && v <= items.length;
-    });
-    return ok ? m : '';
+  // 但 [2024]/[42] 是內容數字不是引用：只處理 1–20 的編號。
+  // indexMap：grounding 來源過濾後編號會移位，舊編號要對回新清單位置，
+  // 對不到（被過濾掉的來源）的引用拿掉。
+  const body = stripModelSources(text).replace(/[\[［【]([\d,、\s-]+)[\]］】]/g, function (m, nums) {
+    const list = citationNums(nums);
+    if (!list) return m;
+    if (list.every(function (v) { return v > 20; })) return m; // [42]/[2024] 是內容；[0] 是壞引用
+    if (!indexMap && list.every(function (v) { return v <= items.length; })) return m;
+    const mapped = [];
+    for (let i = 0; i < list.length; i++) {
+      const v = indexMap ? indexMap[list[i]] : list[i];
+      if (!v || v < 1 || v > items.length) return '';
+      if (mapped.indexOf(v) === -1) mapped.push(v);
+    }
+    if (mapped.join(',') === list.join(',')) return m;
+    return '[' + mapped.join(',') + ']';
   }).trim();
-  // 正文剝完是空的（模型只寫了來源清單）就回空，讓呼叫端換成錯誤訊息，
-  // 不要只送一份沒有判決的來源清單給長輩。
-  if (!body) return '';
+  // 正文剝完是空的、或只剩系統註記（模型只寫了來源清單）就回空，
+  // 讓呼叫端換成錯誤訊息，不要只送註記+來源清單給長輩。
+  if (!body || /^（(回答太長|後面的內容|這次無法即時搜尋)[^）]*）$/.test(body)) return '';
   return body + '\n\n資料來源：\n' + formatSourceList(items);
 }
 
@@ -2834,7 +2874,7 @@ function readMediaText(media, s) {
     : '請把這張圖片裡的所有文字完整寫出來。如果圖片裡沒有文字，就簡單描述圖片在說什麼。只要寫文字和描述，不要加任何判斷或查核。';
   const res = callGeminiModel(model, key, prompt, media, s, false, true);
   if (!res.ok) return '';
-  return (res.text || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
+  return safeSlice((res.text || '').replace(/\s+/g, ' ').trim(), 1000);
 }
 
 // 搜尋問題超過上限時，先請備用模型（Lite）濃縮成上限以內的摘要再搜。
@@ -2843,11 +2883,11 @@ function summarizeForSearch(text, s) {
   const max = (s && s.maxSearchQueryChars) || SEARCH_QUERY_MAX_CHARS;
   if (text.length <= max) return text;
   const key = propTrim('GEMINI_API_KEY', '');
-  if (!key) return text.slice(0, max);
+  if (!key) return safeSlice(text, max);
   const model = s.fallback || s.model;
   const res = callGeminiModel(model, key, '請把下面這段文字濃縮成 ' + max + ' 字以內的摘要，保留最重要的主張、數字、人名和地名。只要寫摘要，不要加任何判斷或查核。\n\n' + text, '', s, false, true);
-  if (!res.ok || !res.text) return text.slice(0, max);
-  return res.text.replace(/\s+/g, ' ').trim().slice(0, max);
+  if (!res.ok || !res.text) return safeSlice(text, max);
+  return safeSlice(res.text.replace(/\s+/g, ' ').trim(), max);
 }
 
 function askGemini(question, media, s, searchQuery) {
@@ -2939,23 +2979,32 @@ function askGemini(question, media, s, searchQuery) {
   // Grounding 來源也要過同一套過濾：Exa 結果有擋 .cn/官媒/不可靠名單，
   // Google 搜尋工具附的來源不能繞過去進機器人自己的清單。
   function cleanSources(items) {
-    return (items || []).filter(function (it) {
-      // Grounding 的 url 是 Google 轉址，真正的網域在 title 裡，兩個都要查。
+    // 過濾後保留舊編號→新編號對照：模型寫的 [2] 是過濾前的第 2 則，
+    // 清單重排後要對回同一則，不能默默指到別的來源。
+    const kept = [];
+    const indexMap = {};
+    (items || []).forEach(function (it, i) {
       const titleUrl = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test((it.title || '').trim()) ? 'https://' + it.title.trim() : '';
-      if (isDenylisted(it.url) || (titleUrl && isDenylisted(titleUrl))) return false;
+      if (isDenylisted(it.url) || (titleUrl && isDenylisted(titleUrl))) return;
       if (!isChinaTopic(question.slice(0, 500)) && !isChinaTopic(queryText.slice(0, 500)) &&
-          (isBlockedSource(it.url) || (titleUrl && isBlockedSource(titleUrl)))) return false;
-      return true;
+          (isBlockedSource(it.url) || (titleUrl && isBlockedSource(titleUrl)))) return;
+      kept.push(it);
+      indexMap[i + 1] = kept.length;
     });
+    return { items: kept, indexMap: indexMap };
   }
-  function finishAnswer(text, items) {
-    const out = attachSources(text, items, s.maxSources, s.showSources);
+  function finishAnswer(text, items, indexMap) {
+    const out = attachSources(text, items, s.maxSources, s.showSources, indexMap);
     // 剝完編號/清單變空字串的回答不能送：LINE 會拒絕空訊息，使用者什麼都收不到。
     return out && out.trim() ? out : '查核服務這次沒有產生回答，晚點再試一次。';
   }
 
   const res = callGeminiModel(primary, key, q, media, s, !searched);
-  if (res.ok) return finishAnswer(res.text, searched ? searchItems : cleanSources(res.sources));
+  if (res.ok) {
+    if (searched) return finishAnswer(res.text, searchItems);
+    const cleaned = cleanSources(res.sources);
+    return finishAnswer(res.text, cleaned.items, cleaned.indexMap);
+  }
 
   // 可以換備用模型試試的錯誤：429（額度用完）、404（型號退役）、5xx（Google 那邊暫時出錯）、0（連不上或回應壞掉）
   // 400/403 也換備用模型試：可能是主要模型自己的限制，備用模型能回答。
@@ -2974,7 +3023,9 @@ function askGemini(question, media, s, searchQuery) {
       if (!searched && !fallbackTools && !(res2.sources || []).length) {
         res2.text += '\n\n（這次無法即時搜尋，內容請再確認）';
       }
-      return finishAnswer(res2.text, searched ? searchItems : cleanSources(res2.sources));
+      if (searched) return finishAnswer(res2.text, searchItems);
+      const cleaned2 = cleanSources(res2.sources);
+      return finishAnswer(res2.text, cleaned2.items, cleaned2.indexMap);
     }
     // 主要模型的錯誤比較嚴重（退役/每天額度）就講主要的，不要被備用
     // 模型的暫時錯誤蓋掉、讓使用者一直重試沒用的事。
@@ -3294,6 +3345,16 @@ function checkVideo(token, messageId, pushTo, s, question) {
   replyOrPush(token, answer || '查核服務這次沒有產生回答，晚點再試一次。', s, pushTo);
 }
 
+// 面板確認（文字+卡片）：卡片被拒或 token 過期時不能無聲消失，
+// 退回純文字，文字也失敗就推播給擁有者。
+function replyConfirm(replyToken, text, s) {
+  const r = replyMessages(replyToken, [{ type: 'text', text: text }, panelFlex(settings())]);
+  if (r === true || r === 'ambiguous') return true;
+  const r2 = replyLine(replyToken, text, s);
+  if (r2 === true || r2 === 'ambiguous') return true;
+  if (s && s.ownerId && pushLine(s.ownerId, text)) { markEventDone(replyToken); return true; }
+  return false;
+}
 function replyMessages(replyToken, messages) {
   const token = prop('LINE_CHANNEL_ACCESS_TOKEN', '');
   if (!token) {
@@ -3312,17 +3373,40 @@ function replyMessages(replyToken, messages) {
       payload: JSON.stringify(payload),
       muteHttpExceptions: true
     });
-    if (res.getResponseCode() !== 200) {
-      console.log('LINE reply 失敗 ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
-      return false; // LINE 明確拒絕（token 過期等）：改推播是安全的，不會重複
+    const code = res.getResponseCode();
+    if (code !== 200) {
+      console.log('LINE reply 失敗 ' + code + ': ' + res.getContentText().slice(0, 300));
+      // 4xx 是 LINE 明確拒絕（token 過期等）：改推播安全。
+      // 5xx 不確定有沒有送出：當 ambiguous，不要推播造成重複。
+      if (code >= 500) { markEventDone(replyToken); return 'ambiguous'; }
+      return false;
     }
     markEventDone(replyToken);
     return true;
   } catch (err) {
     // 連線層失敗：LINE 可能已經收到並送出了，只是回應遺失。
-    // 這時再推播會讓使用者收到兩份。回 'ambiguous'，呼叫端不要推播。
-    console.log('LINE reply 連線失敗: ' + err);
-    return 'ambiguous';
+    // replyToken 單次使用：同 token 重試一次是安全的——
+    // 第一次沒到，重試成功；第一次到了，重試被拒（token 已用），
+    // 那就當已送達，不要再推播造成重複。
+    console.log('LINE reply 連線失敗，同 token 重試一次: ' + err);
+    try {
+      const res2 = UrlFetchApp.fetch(LINE_REPLY_URL, {
+        method: 'post', contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + token },
+        payload: JSON.stringify(payload), muteHttpExceptions: true
+      });
+      const code2 = res2.getResponseCode();
+      if (code2 === 200) { markEventDone(replyToken); return true; }
+      const body2 = res2.getContentText();
+      if (/invalid reply token|already.*used/i.test(body2)) { markEventDone(replyToken); return 'ambiguous'; }
+      console.log('LINE reply 重試失敗 ' + code2 + ': ' + body2.slice(0, 300));
+      if (code2 >= 500) { markEventDone(replyToken); return 'ambiguous'; }
+      return false;
+    } catch (err2) {
+      console.log('LINE reply 重試也連線失敗: ' + err2);
+      markEventDone(replyToken);
+      return 'ambiguous';
+    }
   }
 }
 
@@ -3349,7 +3433,7 @@ function truncateForLine(text, s) {
 // 這則事件已經送出回覆了：去重標記改寫成 'done'，LINE 重送直接跳過。
 function markEventDone(token) {
   if (!token) return;
-  try { CacheService.getScriptCache().put('evt:' + token, 'done', 600); } catch (e) {}
+  try { CacheService.getScriptCache().put('evt:' + token, 'done', 21600); } catch (e) {} // 6 小時：晚重送也不能重複回答
 }
 
 function replyLine(replyToken, text, s) {
@@ -3364,6 +3448,7 @@ function replyOrPush(replyToken, text, s, pushTo) {
   const r = replyLine(replyToken, text, s);
   if (r === true || r === 'ambiguous') return true;
   if (pushTo && pushLine(pushTo, text)) { markEventDone(replyToken); return true; }
+  console.log('回覆和推播都失敗，答案沒送出（推播額度可能用完）');
   return false;
 }
 
@@ -3379,7 +3464,7 @@ function replyFlex(replyToken, flex) {
     '字數下限：' + s.autoMinChars + ' 字',
     '主動監控：' + (s.autoCheck ? '開' : '關'),
     '連結抓取：' + (s.fetchLinkText ? '開' : '關'),
-    '即時搜尋：' + (s.exa ? '開' : '關'),
+    '即時搜尋：' + (s.exaKey ? (s.exa ? '開' : '關') : '未設金鑰'),
     '有字圖片：' + (s.image ? '開' : '關'),
     '影片檔案：' + (s.video ? '開' : '關'),
     '影片連結：只有 YouTube',
