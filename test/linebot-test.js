@@ -68,12 +68,12 @@ function fresh() {
       { name: 'models/gemini-2.5-flash-lite', supportedGenerationMethods: ['generateContent'] },
     ],
   };
-  function resp(code, body, bytes, contentType) {
+  function resp(code, body, bytes, contentType, headers) {
     return {
       getResponseCode: () => code,
       getContentText: () => (typeof body === 'string' ? body : JSON.stringify(body)),
       getContent: () => (bytes || Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))),
-      getHeaders: () => ({ 'Content-Type': contentType || 'video/mp4' }),
+      getHeaders: () => Object.assign({ 'Content-Type': contentType || 'video/mp4' }, headers || {}),
     };
   }
   function geminiOk(text, sources) {
@@ -133,6 +133,7 @@ function fresh() {
           return resp(200, state.botInfo || { displayName: '查核小幫手', userId: 'Ubot' });
         }
         if (url === 'https://api.line.me/v2/bot/channel/webhook/endpoint') {
+          if (state.webhookThrow) throw new Error('webhook endpoint down');
           if (state.webhookCode && state.webhookCode !== 200) return resp(state.webhookCode, 'err');
           return resp(200, state.webhook || { endpoint: 'https://script.google.com/macros/s/TEST/exec?token=tok', active: true });
         }
@@ -187,6 +188,7 @@ function fresh() {
           return resp(200, { title: state.oembedTitle || 'oEmbed 標題' });
         }
         // anything else: link fetch
+        if (state.linkFn) return state.linkFn(url, opts, resp);
         return resp(state.linkCode, state.linkHtml, null, state.linkContentType || 'text/html; charset=utf-8');
       },
     },
@@ -403,11 +405,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.37', () => {
+t('14. doPost logs Bot version 1.3.38', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.37') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.38') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -965,13 +967,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.37') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.38') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.37') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.38') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1268,7 +1270,7 @@ t('89. long reply (3000 chars) is NOT cut; Gemini asked for 2000 output tokens',
   e.state.gemini = () => e.resp(200, e.geminiOk('答'.repeat(3000), []));
   e.sb.handleEvent(msgEv({ text: '查 這個說法是真的嗎' }));
   const reply = replyTexts(e)[0];
-  eq(reply.length, 3000, 'full reply kept');
+  eq(reply.length, 3019, 'full reply kept plus no-search note');
   assert(reply.indexOf('……') === -1, 'no cut marker');
   const p = JSON.parse(geminiCalls(e)[0].opts.payload);
   eq(p.generationConfig.maxOutputTokens, 2000, 'output tokens raised');
@@ -4516,6 +4518,132 @@ t('353. round13: firstReadableUrl skips video, fullwidth colon', () => {
 t('354. round14: playlist skipped for article', () => {
   const e = fresh();
   eq(e.sb.firstReadableUrl('https://www.youtube.com/playlist?list=PL1 https://example.com/news'), 'https://example.com/news', 'article after playlist');
+});
+
+t('355. round22: monthly 403 dead when other model 429; attempt/completion stamps', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.state.gemini = (url) => {
+    if (url.indexOf('gemini-3.8-flash') !== -1) return e.resp(403, 'API key denied access');
+    if (url.indexOf('gemini-3.5-flash-lite') !== -1) return e.resp(429, 'PerMinute quota');
+    return e.resp(200, e.geminiOk('ok'));
+  };
+  e.sb.monthlyModelCheck();
+  eq(e.props.get('GEMINI_MODEL'), 'gemini-2.5-flash', 'primary swapped despite fallback 429');
+  assert(e.props.get('MONTHLY_LAST_RUN'), 'completion stamped');
+  eq(e.props.get('MONTHLY_LAST_ATTEMPT'), '', 'attempt cleared on completion');
+});
+
+t('356. round22: watchdog retries failed monthly attempt', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('MONTHLY_LAST_RUN', new Date(Date.now() - 86400000).toISOString());
+  e.props.set('MONTHLY_LAST_ATTEMPT', new Date(Date.now() - 11 * 60000).toISOString());
+  e.sb.watchdogCheck();
+  eq(e.props.get('MONTHLY_LAST_ATTEMPT'), '', 'failed attempt retried and completed');
+  assert(Date.parse(e.props.get('MONTHLY_LAST_RUN')) > Date.now() - 60000, 'last run refreshed');
+});
+
+t('357. round22: grounding zero chunks gets no-search note; china via searchQuery', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  e.state.gemini = () => e.resp(200, { candidates: [{ content: { parts: [{ text: '✅ 內容屬實\n說明。' }] } }] });
+  const out = e.sb.askGemini('某主張是真的嗎', null, e.sb.settings(), '某主張');
+  assert(out.indexOf('無法即時搜尋') !== -1, 'zero chunks noted: ' + out);
+  const e2 = fresh();
+  e2.props.set('GEMINI_API_KEY', 'k');
+  e2.state.gemini = () => e2.resp(200, { candidates: [{ content: { parts: [{ text: '說明 [1]。' }] },
+    groundingMetadata: { groundingChunks: [{ web: { uri: 'https://vertexaisearch.cloud.google.com/x', title: 'xinhuanet.com' } }] } }] });
+  const out2 = e2.sb.askGemini('這支疫苗有問題嗎', null, e2.sb.settings(), '中國疫苗接種政策');
+  assert(out2.indexOf('xinhuanet.com') !== -1, 'china source kept via searchQuery: ' + out2);
+  eq(geminiCalls(e2).length, 1, 'no filtered re-answer');
+});
+
+t('358. round22: tool failure deadline skip makes fallback no-tools', () => {
+  const e = fresh();
+  e.props.set('GEMINI_API_KEY', 'k');
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  Date.now = () => fakeNow;
+  try {
+    e.state.gemini = (url, opts) => {
+      const payload = JSON.parse(opts.payload);
+      if (url.indexOf('gemini-3.8-flash') !== -1) { fakeNow += 180000; return e.resp(429, 'grounding quota'); }
+      assert(!payload.tools, 'fallback has no tools');
+      return e.resp(200, { candidates: [{ content: { parts: [{ text: '備用回答。' }] } }] });
+    };
+    const out = e.sb.askGemini('某主張是真的嗎', null, e.sb.settings(), '某主張');
+    assert(out.indexOf('備用回答') !== -1, 'fallback answered: ' + out);
+  } finally { Date.now = realNow; }
+});
+
+t('359. round22: redirect bare host, removeUrl prefix, soft404, youtube unavailable', () => {
+  const e = fresh();
+  e.state.linkFn = (url, opts, resp) => url === 'https://example.com'
+    ? resp(302, '', null, 'text/html', { Location: 'home' })
+    : resp(200, '<html><body><p>首頁文章內容在這裡，說明事情經過。</p></body></html>', null, 'text/html; charset=utf-8');
+  assert(e.sb.fetchLinkText('https://example.com').indexOf('首頁文章') !== -1, 'relative redirect keeps host');
+  assert(e.calls.some(c => c.url === 'https://example.com/home'), 'redirect target correct');
+  assert(e.sb.removeUrl('看 https://a.com 和 https://a.com/b', 'https://a.com').indexOf('https://a.com/b') !== -1, 'second link prefix kept');
+  const e2 = fresh();
+  e2.state.linkHtml = '<html><body><p>這篇文章說明 404 錯誤是什麼，網站找不到頁面時會顯示這個代碼，使用者不用擔心。</p></body></html>';
+  assert(e2.sb.linkEnrichment('https://example.com/a', e2.sb.settings(), 'https://example.com/a').extra.indexOf('404 錯誤') !== -1, 'short 404 article kept');
+  const e3 = fresh();
+  e3.state.ytPlayer = { playabilityStatus: { status: 'LOGIN_REQUIRED' },
+    videoDetails: { title: '影片標題', shortDescription: '簡介' },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: [{ baseUrl: 'https://example.com/cap-zh', languageCode: 'zh-Hant' }] } } };
+  e3.state.ytCapCode = 500;
+  eq(e3.sb.fetchYouTubeTranscript('https://www.youtube.com/watch?v=ABCDEFGHIJK').unavailable, true, 'unavailable kept on caption failure');
+});
+
+t('360. round22: denylist cache failure, gov apex, exa dedupe clean, trust brackets', () => {
+  const e = fresh();
+  e.sb.writeDenylist(['m.evil.com', 'cdc.gov'], 1, 1, 0);
+  eq(e.sb.isDenylisted('https://cdc.gov/a'), true, 'gov apex entry filters');
+  e.props.set('EXA_API_KEY', 'x');
+  e.state.exa = { results: [
+    { title: '［官方來源］新聞', url: 'https://evil.com/a', text: '短內容' },
+    { title: '新聞', url: 'https://m.evil.com/a', text: '比較長的內容比較長的內容比較長的內容' },
+  ] };
+  const results = e.sb.exaSearch('查詢', e.sb.settings());
+  eq(results.length, 1, 'deduped');
+  eq(results[0].url, 'https://evil.com/a', 'clean url kept over denylisted mobile');
+  assert(results[0].title.indexOf('官方來源') === -1, 'bracket trust label stripped: ' + results[0].title);
+  const gen = JSON.parse(e.props.get('DENY_META')).gen;
+  e.props.set('DENY_' + gen + '_0', 'corrupt');
+  e.props.set('LISTS_UPDATED', '2099-01-01'); // force reload past the in-run cache
+  eq(e.sb.isDenylisted('https://cdc.gov/a'), false, 'corrupt list not used');
+  let chunkReads = 0;
+  const origGet = e.props.get.bind(e.props);
+  e.props.get = (k) => { if (/^DENY_[AB]_/.test(k)) chunkReads++; return origGet(k); };
+  e.sb.isDenylisted('https://cdc.gov/a');
+  eq(chunkReads, 0, 'integrity failure cached, chunks not re-read');
+});
+
+t('361. round22: panel chunk bound, trigger with ma, pending future, setup webhook throw', () => {
+  const e = fresh();
+  e.props.set('X_META', JSON.stringify({ gen: 'A', count: 100000000 }));
+  eq(Object.keys(e.sb.readChunkedJson('X')).length, 0, 'huge chunk count rejected');
+  e.props.set('OWNER_USER_ID', 'Uowner');
+  e.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e.props.set('PANEL_Uowner', JSON.stringify({ step: 'await_triggers', ts: Date.now() - 1000 }));
+  e.sb.handleEvent(msgEv({ text: '查,真的嗎' }));
+  assert((e.props.get('TRIGGERS') || '').indexOf('真的嗎') !== -1, 'trigger with ma saved');
+  const future = JSON.stringify([{ ts: Date.now() + 86400000, text: '未來通知' }]);
+  e.props.set('MONTHLY_NOTICE_PENDING', future);
+  e.sb.drainPendingNotices('Uowner');
+  eq(e.props.get('MONTHLY_NOTICE_PENDING'), future, 'future notice kept');
+  eq(e.pushes.length, 0, 'future notice not pushed');
+  const e2 = fresh();
+  e2.props.set('LINE_CHANNEL_ACCESS_TOKEN', 't');
+  e2.state.webhookThrow = true;
+  const html = setupHtml(e2);
+  assert(html.indexOf('有效（查核小幫手）') !== -1, 'token still valid: ' + html.slice(0, 600));
+  assert(html.indexOf('連不上 LINE webhook 接口') !== -1, 'webhook error separate');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
