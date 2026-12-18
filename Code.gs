@@ -3063,7 +3063,7 @@ function attachSources(text, items, limit, showSources, indexMap) {
     const list = citationNums(nums);
     if (!list) return m;
     if (list.every(function (v) { return v > 20; })) return m; // [42]/[2024] 是內容；[0] 是壞引用
-    if (!indexMap && list.every(function (v) { return v >= 1 && v <= items.length; })) return /^\[[\d,\s-]+\]$/.test(m) ? m : '[' + list.join(',') + ']';
+    if (!indexMap && list.every(function (v) { return v >= 1 && v <= items.length; })) return /^\[[\d,\s]+\]$/.test(m) ? m : '[' + list.join(',') + ']';
     const mapped = [];
     for (let i = 0; i < list.length; i++) {
       if (list[i] > 20) { if (mapped.indexOf(list[i]) === -1) mapped.push(list[i]); continue; }
