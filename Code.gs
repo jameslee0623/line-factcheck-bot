@@ -91,7 +91,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.30';
+const SCRIPT_VERSION = '1.3.31';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -643,8 +643,8 @@ function writeChunkedJson(base, obj) {
   const bytes = (function () { try { return Utilities.newBlob(json).getBytes().length; } catch (e) { return json.length * 3; } })();
   const props = PropertiesService.getScriptProperties();
   if (bytes < 8000) {
+    setProp(base, json); // 先寫新值再刪舊分片/META：中途失敗讀到舊名單，不會變全部開啟
     try { props.deleteProperty(base + '_CHUNKS'); } catch (e) {}
-    setProp(base, json); // 先寫新值再刪 META：中途失敗讀到舊名單，不會變全部開啟
     try { props.deleteProperty(base + '_META'); } catch (e) {}
     // 小名單寫回單格後清掉分片，避免讀到舊分片
     try { Object.keys(props.getProperties()).forEach(function (k) {
@@ -1122,10 +1122,10 @@ function fetchYouTubeTranscript(url) {
     const parts = [];
     (capJson.events || []).forEach(function (ev) {
       const segs = (ev.segs || []).map(function (seg) {
-        return (seg.utf8 || '').replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, function (m, b) {
+        return (seg.utf8 || '').replace(/&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, function (m, b) {
           if (b === 'amp') return '&'; if (b === 'lt') return '<'; if (b === 'gt') return '>';
           if (b === 'quot') return '"'; if (b === 'apos') return "'";
-          const n = b[1] === 'x' ? parseInt(b.slice(2), 16) : parseInt(b.slice(1), 10);
+          const n = (b[1] === 'x' || b[1] === 'X') ? parseInt(b.slice(2), 16) : parseInt(b.slice(1), 10);
           return n > 0 && n < 0x110000 && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : m;
         });
       }).join('');
@@ -1241,6 +1241,7 @@ function linkEnrichment(url, s, messageText) {
   // 只看開頭：文章中段提到這些詞是內容，不是牆。
   if (page && page.length < 1500 &&
       /(just a moment|attention required|enable javascript|verify you are human|are you a robot|checking your browser|請啟用 javascript|驗證您是真人|we value your privacy|cookie consent|accept cookies|subscribe to continue|訂閱以繼續|付費訂閱)/i.test(page.slice(0, 500))) page = '';
+  if (page && page.length < 80) page = ''; // 只有導覽/Loading 的空殼不是文章
   if (!page) {
     // 文章讀不到（404、逾時、不是文字內容）：跟 YouTube 一樣明講，
     // 不要讓模型只看網址就猜文章寫了什麼。
@@ -1318,7 +1319,7 @@ function isChinaTopic(text) {
   // 大陸妹、大陸冷氣都不是中國話題，不能因此放行官媒來源。
   const t = String(text || '')
     .replace(/Chinese New Year|Chinese Taipei|中國廣播公司|大陸工程|香港腳|香港奶茶|中國信託|中國醫藥大學|中國文化大學|中國科技大學|中國國民黨|中國鋼鐵|中國人壽|中國菜|中國結|中國功夫|中國時報|北京烤鴨|上海生煎包|上海商業儲蓄銀行|上海商銀|大陸妹|大陸冷氣|大陸法系|大陸漂移|中美洲|重慶小麵|澳門蛋撻|中国广播公司|大陆工程|香港脚|香港奶茶|中国信托|中国医药大学|中国文化大学|中国科技大学|中国国民党|中国钢铁|中国人寿|中国菜|中国结|中国功夫|中国时报|北京烤鸭|上海生煎包|上海商业储蓄银行|上海商银|大陆妹|大陆冷气|大陆法系|大陆漂移|中美洲|重庆小面|澳门蛋挞|China Airlines/gi, '');
-  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|廣州|广州|杭州|成都|重慶|重庆|南京|天津|西安|抖音|微信|支付寶|支付宝|小紅書|小红书|百度|騰訊|腾讯|廈門|廣東|微博|共軍|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|新華社|新华社|人民日報|人民日报|央視|央视|WeChat|\bPRC\b|mainland China|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军|中華人民共和國|中华人民共和国|港府|對岸|对岸|陸方|陆方|台灣海峽|台湾海峡|厦门|广东|国台办|一国两制|共军|共机|港版国安法|\bChina\b|\bChinese\b|\bCCP\b|\bBeijing\b|\bShanghai\b|\bHong Kong\b|\bMacau\b|\bXinjiang\b|\bTibet\b|\bTaiwan Strait\b/i.test(t);
+  return /中國|中国|大陸|大陆|中共|共產黨|共产党|兩岸|两岸|香港|澳門|澳门|北京|上海|深圳|武漢|武汉|廣州|广州|杭州|成都|重慶|重庆|南京|天津|西安|抖音|微信|支付寶|支付宝|小紅書|小红书|百度|騰訊|腾讯|廈門|廣東|微博|共軍|新疆|西藏|華為|华为|共機|國台辦|一國兩制|中美|港版國安法|新華社|新华社|人民日報|人民日报|央視|央视|中新社|環球時報|环球时报|環球網|环球网|文匯報|文汇报|大公報|大公报|中國日報|中国日报|WeChat|Xinhua|CCTV|CGTN|Huawei|TikTok|\bPRC\b|mainland China|內地|内地|習近平|习近平|人民幣|人民币|台海|解放軍|解放军|中華人民共和國|中华人民共和国|港府|對岸|对岸|陸方|陆方|台灣海峽|台湾海峡|厦门|广东|国台办|一国两制|共军|共机|港版国安法|\bChina\b|\bChinese\b|\bCCP\b|\bBeijing\b|\bShanghai\b|\bHong Kong\b|\bMacau\b|\bXinjiang\b|\bTibet\b|\bTaiwan Strait\b/i.test(t);
 }
 function isBlockedSource(url) {
   const host = hostOf(url);
@@ -1575,8 +1576,7 @@ function writeDenylist(domains, cred1n, ubn, farmn) {
       Object.keys(props.getProperties()).forEach(function (k) {
         const m = k.match(/^DENY_(?:([AB])_)?(\d+)$/);
         if (!m) return;
-        if (useSlot && m[1] === newGen && parseInt(m[2], 10) < chunks.length) return;
-        if (!useSlot && !m[1] && parseInt(m[2], 10) < chunks.length) return;
+        if ((m[1] || '') === (newGen || '') && parseInt(m[2], 10) < chunks.length) return;
         props.deleteProperty(k);
       });
     } catch (e2) {}
@@ -1632,6 +1632,7 @@ function getDenylist() {
       (text.length !== meta.chars || denyHash(text) !== meta.hash)) {
     console.log('警告：不可靠來源名單完整性檢查失敗（長度 ' + text.length + '/' + meta.chars +
       '），名單可能寫到一半被打斷。請在編輯器重跑 updateCredibilityLists。');
+    return map; // 混合名單不能用：這次不過濾，也不要快取
   }
   decodeDenylist(text).forEach(function (d) {
     // 讀的時候再驗一次：舊名單裡的共用主機母網域/政府學術網域不能擋人。
@@ -1772,7 +1773,7 @@ function firstReadableUrl(text) {
   for (let i = 0; i < all.length; i++) {
     const u = cleanUrl(all[i]);
     if (!u) continue;
-    if (isYouTubeUrl(u)) return u;
+    if (isYouTubeUrl(u) && youtubeVideoId(u)) return u;
     if (!isVideoUrl(u) && !hostMatches(hostOf(u), 'youtube.com') && !hostMatches(hostOf(u), 'youtu.be') && !hostMatches(hostOf(u), 'youtube-nocookie.com')) return u;
   }
   return firstUrl(text);
@@ -1838,6 +1839,7 @@ function isVideoUrl(url) {
   if (hostMatches(host, 'youtu.be')) return path.length > 1;
   if (hostMatches(host, 'fb.watch')) return path.length > 1;
   if (hostMatches(host, 'vm.tiktok.com') || hostMatches(host, 'vt.tiktok.com')) return path.length > 1;
+  if (['b23.tv','dai.ly','twitch.tv','rumble.com','streamable.com','nicovideo.jp','bilibili.com'].some(function (h) { return hostMatches(host, h); })) return path.length > 1;
   // TikTok/Vimeo 看路徑：個人頁、關於頁不是影片，不能整個主機都擋。
   if (hostMatches(host, 'tiktok.com')) return path.indexOf('/video/') !== -1 || /^\/@[^/]+\/video\//.test(path) || path.indexOf('/t/') === 0;
   if (hostMatches(host, 'vimeo.com') || hostMatches(host, 'player.vimeo.com')) return /^\/(video\/)?\d+/.test(path);
@@ -1886,9 +1888,11 @@ function youtubeVideoId(url) {
 
 // ---------- webhook 入口 ----------
 let EXEC_START = 0;
+let BATCH_START = 0;
 let CURRENT_EVENT_TS = 0;
 function doPost(e) {
   EXEC_START = Date.now();
+  BATCH_START = EXEC_START;
   console.log('Bot version: ' + SCRIPT_VERSION);
   const body = (e && e.postData && e.postData.contents) || '';
   try {
@@ -1921,11 +1925,12 @@ function doPost(e) {
       if (!(src.type === 'user' && ownerId0 && src.userId === ownerId0)) return false;
       // 只有面板相關的擁有者 DM 才跳過群組事件；慢查核照原順序，
       // 不能讓群組 replyToken 等幾分鐘。
-      if (ev.type !== 'message' || !ev.message || ev.message.type !== 'text') return false;
+      if (ev.type !== 'message' || !ev.message || ev.message.type !== 'text' || ev.message.quotedMessageId) return false;
       const t = (ev.message.text || '').trim();
       const step = panelState(ownerId0).step;
+      if (step && /[？?嗎呢]$/.test(t)) return false;
       if (step && step !== 'await_prompt' && step !== 'await_triggers' &&
-          (startsWithTrigger(t, settings().triggers) || /[？?嗎呢]$/.test(t) || firstUrl(t))) return false; // 會被當查核，不跳隊
+          (startsWithTrigger(t, settings().triggers) || firstUrl(t))) return false; // 會被當查核，不跳隊
       return isPanelTrigger(t) || (t === '取消' && step) || t === '群組' || t === '提示詞' || /^字數\s+\d+$/.test(t) || !!step;
     };
     const priority = events.map(function (ev) { return ev.type === 'postback' || isOwnerDm(ev); });
@@ -2048,7 +2053,8 @@ function handleEvent(ev) {
 }
 
 function handleEventInner(ev) {
-  LINK_DEADLINE = Date.now() + 120000;
+  LINK_DEADLINE = Math.min(Date.now() + 120000, (BATCH_START || Date.now()) + 300000);
+  GEMINI_DEADLINE = 0;
   CURRENT_EVENT_TS = (ev && ev.timestamp) || Date.now();
   if (ev && ev.type === 'unsend') {
     // 收回的訊息不能再被引用查核：從記住清單拿掉。
@@ -2237,7 +2243,7 @@ function handleEventInner(ev) {
       if (uLe.extra) q = q + uLe.extra;
       const userSearch = uLe.searchText;
       // 搜尋也要帶使用者的問題：只搜被回覆的謠言，問的重點可能搜不到。
-      const qSearch = (userWords ? userWords + ' ' : '') + (userSearch ? userSearch + ' ' : '') + (qLe.searchText || target.text);
+      const qSearch = (userWords ? userWords + ' ' : '') + (userSearch ? userSearch + ' ' : '') + target.text + (qLe.searchText ? ' ' + qLe.searchText : '');
       const answer = askGemini(q, '', s, qSearch);
       if (answer) replyOrPush(token, answer, s, isGroup ? groupId : src.userId);
       return;
@@ -2973,17 +2979,19 @@ function pendingNotices() {
   try {
     const p = JSON.parse(raw);
     if (Array.isArray(p)) return p.filter(function (n) { return n && n.text; });
-    if (typeof p === 'string' && p) return [{ ts: 1, text: p }];
+    if (typeof p === 'string' && p) return [{ ts: Date.now() - 86400000, text: p }];
     return [];
-  } catch (e) { return [{ ts: 1, text: raw }]; } // 舊版純文字格式
+  } catch (e) { return [{ ts: Date.now() - 86400000, text: raw }]; } // 舊版純文字格式
 }
 function monthlyPush(ownerId, message) {
   // 先排隊再推：推播中途被殺，通知還在佇列，守望者會補推（可能重複一則）。
+  let queued = false;
   withLock(function () {
     const list = pendingNotices();
     list.push({ ts: Date.now(), text: message.slice(0, 900) });
-    safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(list.slice(-5)));
+    queued = safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(list.slice(-10)));
   }, false);
+  if (!queued && ownerId) { pushLine(ownerId, message); return; }
   drainPendingNotices(ownerId);
 }
 function drainPendingNotices(ownerId) {
@@ -2997,7 +3005,7 @@ function drainPendingNotices(ownerId) {
     const cur = pendingNotices().filter(function (n) {
       return Date.now() - (n.ts || 0) < 7 * 86400000 && pending.every(function (p) { return p.ts !== n.ts || p.text !== n.text; });
     });
-    safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(cur.concat(failed).slice(-5)));
+    safeSetProp('MONTHLY_NOTICE_PENDING', JSON.stringify(failed.concat(cur).slice(0, 10)));
   }, false);
 }
 function monthlyModelCheck() {
@@ -3714,7 +3722,7 @@ function askGemini(question, media, s, searchQuery) {
       if (isDenylisted(it.url) || titleDomains.some(function (d) { return isDenylisted('https://' + d); })) { filteredCount++; return; }
       if (!isChinaTopic(question.slice(0, 2000)) && !isChinaTopic(queryText.slice(0, 2000)) &&
           (isBlockedSource(it.url) || titleBlocked)) { filteredCount++; return; }
-      if (titleBlocked) it._blockedLabel = true;
+      if (titleBlocked || isBlockedSource(it.url)) it._blockedLabel = true;
       if (titleDomains.length) it._displayDomain = titleDomains[0];
       kept.push(it);
       const oi = (it.origIndex !== undefined ? it.origIndex : i) + 1;
@@ -3746,8 +3754,10 @@ function askGemini(question, media, s, searchQuery) {
     const cleaned = cleanSources(res.sources);
     if (cleaned.filtered > 0) {
       // 被過濾的來源已經影響判決：拿掉工具重答一次，不能只剝引用。
-      const retry = callGeminiModel(primary, key, q, media, s, false);
-      if (retry.ok) return finishAnswer(retry.text + '\n\n（即時搜尋的來源被過濾掉，這次沒有可用來源，證據不足。）', []);
+      let retry = callGeminiModel(primary, key, q, media, s, false);
+      if (!retry.ok && fallback && fallback !== primary) retry = callGeminiModel(fallback, key, q, media, s, false);
+      if (retry.ok) return finishAnswer(retry.text + '\n\n（即時搜尋有來源被過濾掉，這次回答沒有用即時搜尋，證據不足，請再確認。）', []);
+      return '🔍 尚無足夠證據\n即時搜尋找到的來源被過濾掉了，這次無法可靠查核，晚點再試一次。';
     }
     if (!cleaned.items.length && res.sources && res.sources.length) allFiltered = true;
     return finishAnswer(res.text, cleaned.items, cleaned.indexMap);
@@ -3773,8 +3783,10 @@ function askGemini(question, media, s, searchQuery) {
       if (searched) return finishAnswer(res2.text, searchItems);
       const cleaned2 = cleanSources(res2.sources);
       if (cleaned2.filtered > 0) {
-        const retry2 = callGeminiModel(fallback, key, q, media, s, false);
-        if (retry2.ok) return finishAnswer(retry2.text + '\n\n（即時搜尋的來源被過濾掉，這次沒有可用來源，證據不足。）', []);
+        let retry2 = callGeminiModel(fallback, key, q, media, s, false);
+        if (!retry2.ok && primary !== fallback) retry2 = callGeminiModel(primary, key, q, media, s, false);
+        if (retry2.ok) return finishAnswer(retry2.text + '\n\n（即時搜尋有來源被過濾掉，這次回答沒有用即時搜尋，證據不足，請再確認。）', []);
+        return '🔍 尚無足夠證據\n即時搜尋找到的來源被過濾掉了，這次無法可靠查核，晚點再試一次。';
       }
       if (!cleaned2.items.length && res2.sources && res2.sources.length) allFiltered = true;
       return finishAnswer(res2.text, cleaned2.items, cleaned2.indexMap);
@@ -3868,9 +3880,9 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
   // 第一次 Gemini 呼叫起算 270 秒，超過就不再打新的，留時間回覆錯誤訊息。
   // 截止時間以執行開始起算（抓連結/YouTube 也吃 6 分鐘上限），
   // 不是第一次 Gemini 呼叫：不然慢連結後截止點落在執行被殺之後。
-  if (!GEMINI_DEADLINE) GEMINI_DEADLINE = Math.min(Date.now() + 270000, (EXEC_START || Date.now()) + 330000);
+  if (!GEMINI_DEADLINE) GEMINI_DEADLINE = Math.min(Date.now() + 270000, (BATCH_START || EXEC_START || Date.now()) + 330000);
   if (Date.now() > GEMINI_DEADLINE) return { ok: false, code: 0, body: 'deadline' };
-  if (raw && GEMINI_DEADLINE - Date.now() < 90000) return { ok: false, code: 0, body: 'deadline' }; // 輔助呼叫不能吃掉回答時間
+  if (raw && GEMINI_DEADLINE - Date.now() < 120000) return { ok: false, code: 0, body: 'deadline' }; // 輔助呼叫不能吃掉回答時間
   s = s || settings();
   const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent'; // 金鑰放標頭，見下面 headers
 
