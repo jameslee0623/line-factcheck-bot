@@ -87,7 +87,8 @@
 8. 回到第二部分的 LINE Developers 頁面，把這個完整網址貼到 **Webhook URL** 的欄位裡，點旁邊的 **Update（更新）** 存起來
 9. 存好之後，欄位下面會出現 **Verify（驗證）**。點它會顯示 **302 Found**，這是正常的、不是錯誤：Apps Script 的網址一定先轉址，LINE 不跟轉址，所以 Verify 永遠不會顯示成功。程式本身有正常執行，第五部分傳訊息測試有回覆就代表正常
 10. 把 **Use webhook（使用 webhook）** 打開（**ON**）
-11. 到 Official Account Manager（[manager.line.biz](https://manager.line.biz/)）→ 你的帳號 → **設定 → 回應功能**，檢查這三個（這一步很重要，沒設好的話機器人收不到訊息）：
+11. 把 **Webhook redelivery（重新傳送）** 也打開（**ON**）：程式忙或逾時時 LINE 會重送，機器人有去重，不會重複回答；沒開的話那則訊息就消失了
+12. 到 Official Account Manager（[manager.line.biz](https://manager.line.biz/)）→ 你的帳號 → **設定 → 回應功能**，檢查這三個（這一步很重要，沒設好的話機器人收不到訊息）：
     - **回應模式**：選 **Bot（聊天機器人）**
     - **Webhook**：開（這是另一個開關，跟第 10 步的 Use webhook 都要開）
     - **自動回應訊息**：**關**。LINE 內建的自動回覆會搶走訊息，機器人就收不到了

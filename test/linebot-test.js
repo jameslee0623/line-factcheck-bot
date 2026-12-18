@@ -405,11 +405,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.39', () => {
+t('14. doPost logs Bot version 1.3.40', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.39') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.40') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -967,13 +967,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.39') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.40') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.39') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.40') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4682,6 +4682,21 @@ t('364. round23: panel evTs, comma question not triggers, synthetic 404 notice',
   e.props.set('PANEL_Uowner', JSON.stringify({ step: 'await_triggers', ts: Date.now(), evTs: Date.now() - 60000 }));
   e.sb.handleEvent(msgEv({ text: '台積電漲了嗎,還是跌了嗎' }));
   assert(!(e.props.get('TRIGGERS') || '').includes('台積電'), 'comma question not saved as triggers');
+});
+
+t('365. round24: scrub keeps allowed subdomain path, scrubs cn bare domain', () => {
+  const e = fresh();
+  const allowed = { 'https://news.example.com/a/123': true };
+  const out = e.sb.scrubBodyUrls('看 https://news.example.com/a/123 和 evil.cn/fake 和 https://news.example.com/a/123。', allowed);
+  assert(out.indexOf('https://news.example.com/a/123') !== -1, 'allowed path kept: ' + out);
+  assert(out.indexOf('evil.cn/fake') === -1, 'cn scrubbed: ' + out);
+});
+t('366. round24: query article redirect to login is failure', () => {
+  const e = fresh();
+  e.state.linkFn = (url, opts, resp) => url.indexOf('?p=123') !== -1
+    ? resp(302, '', null, 'text/html', { Location: '/en/login' })
+    : resp(200, '<html><body><p>' + '請登入會員中心導覽列內容。'.repeat(80) + '</p></body></html>', null, 'text/html; charset=utf-8');
+  assert(e.sb.linkEnrichment('https://news.example/?p=123', e.sb.settings(), 'x').extra.indexOf('讀取失敗') !== -1, 'login redirect failure');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
