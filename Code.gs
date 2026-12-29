@@ -20,7 +20,8 @@
  *   AUTO_MIN_CHARS            — 自動查核的字數下限（預設 200 字；手動觸發不受限）
  *   AUTO_CHECK                — 1=主動監控群組（連結、長文、圖片、影片自動查核），0=只接受手動觸發（關鍵字或 @ 機器人；1:1 不受影響，預設 1）
  *   MAX_REPLY_CHARS           — 回覆字數上限（預設 5000；LINE 單則訊息上限就是 5000，設滿才不會在來源清單中間被切斷）
- *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 2000 tokens；600 字回答 + 8 條長網址來源約 2100 字，1200 不夠）
+ *   MAX_OUTPUT_TOKENS         — 回答長度上限（預設 8192 tokens；思考和回答共用這個額度，2000 會被思考吃掉截斷回答）
+ *   THINKING_LEVEL            — 查核思考深度 LOW/MEDIUM/HIGH（預設空值 = 模型預設；面板可切換，輔助呼叫不套用）
  *   MAX_SEARCH_QUERY_CHARS      — 搜尋問題上限（預設 500 字；超過時先濃縮成摘要再搜）
  *   MAX_ANSWER_CHARS            — 查核回答正文上限（預設 600 字；提示詞裡有 {ANSWER_LIMIT} 記號時有效）
  *   MAX_SOURCES                 — 附在回答後面的資料來源數量（預設 8 則；搜尋結果和清單都用同一個數，編號才不會對不上）
@@ -91,7 +92,7 @@
 
 // ---------- 常數 ----------
 // 版本號：每次改 Code.gs 就加一號，log 裡會印出來，方便確認部署的是哪一版。
-const SCRIPT_VERSION = '1.3.42';
+const SCRIPT_VERSION = '1.3.43';
 const LINE_REPLY_URL = 'https://api.line.me/v2/bot/message/reply';
 const LINE_PUSH_URL = 'https://api.line.me/v2/bot/message/push';
 const LINE_LOADING_URL = 'https://api.line.me/v2/bot/chat/loading/start'; // 1:1 讀取動畫（免費；群組不支援）
@@ -541,7 +542,9 @@ function settings() {
     autoMinChars: clampNum('AUTO_MIN_CHARS', 200, 0, 10000),
     autoCheck: toggleProp('AUTO_CHECK', true),
     maxReplyChars: clampNum('MAX_REPLY_CHARS', 5000, 100, 5000),
-    maxOutputTokens: clampNum('MAX_OUTPUT_TOKENS', 2000, 100, 65536),
+    maxOutputTokens: clampNum('MAX_OUTPUT_TOKENS', 8192, 100, 65536), // 思考+回答共用額度
+    // 只接受三個合法值；手動打錯就回到模型預設，不能讓每次呼叫都 400。
+    thinkingLevel: (function () { const v = propTrim('THINKING_LEVEL', '').toUpperCase(); return ['LOW','MEDIUM','HIGH'].indexOf(v) !== -1 ? v : ''; })(),
     maxSearchQueryChars: clampNum('MAX_SEARCH_QUERY_CHARS', SEARCH_QUERY_MAX_CHARS, 10, 10000),
     maxAnswerChars: answerChars,
     maxSources: clampNum('MAX_SOURCES', 8, 1, 10),
@@ -2696,13 +2699,14 @@ function handlePostback(ev) {
   // 同一個人 10 秒內重複同一個操作只算一次，不然切換開關會連翻兩次等於沒動。
   // 去重要在清狀態之前：第二下如果先清掉第一下剛建立的「等輸入」狀態，
   // 之後打的數字就變成查核問題，設定永遠存不進去。
-  if (['home','toggle','num','prompt','triggers','groups','group','user','all'].indexOf(p[1]) === -1) return;
+  if (['home','toggle','num','prompt','triggers','groups','group','user','all','think'].indexOf(p[1]) === -1) return;
   // 無效/舊版按鈕不能清掉進行中的等輸入：先驗證再清狀態。
   if (p[1] === 'toggle' && ['FETCH_LINK_TEXT','IMAGE','EXA','DARK_BG','VIDEO','SHOW_CHECKING','AUTO_CHECK','SHOW_SOURCES'].indexOf(p[2]) === -1) return;
   if (p[1] === 'num' && ['AUTO_MIN_CHARS','MAX_REPLY_CHARS','MAX_OUTPUT_TOKENS','MAX_SEARCH_QUERY_CHARS','MAX_ANSWER_CHARS','MAX_SOURCES','REMEMBER_HOURS','REMEMBER_COUNT'].indexOf(p[2]) === -1) return;
   if ((p[1] === 'user' && (!p[2] || !p[3])) || (p[1] === 'all' && (!p[2] || (p[3] !== 'on' && p[3] !== 'off')))) return;
+  if (p[1] === 'think' && ['DEFAULT','LOW','MEDIUM','HIGH'].indexOf(p[2]) === -1) return;
   // 連點去重只擋改狀態的操作；導航（home/groups/group）來回點是正常操作。
-  if (['toggle','user','all'].indexOf(p[1]) !== -1) {
+  if (['toggle','user','all','think'].indexOf(p[1]) !== -1) {
     const cache = CacheService.getScriptCache();
     const pbKey = 'pb:' + userId + ':' + data;
     if (cache.get(pbKey)) return;
@@ -2733,6 +2737,12 @@ function handlePostback(ev) {
     replyFlex(token, panelFlex(settings()));
     return;
   }
+  if (p[1] === 'think') {
+    // 卡片帶目標值：舊卡片連點不會一直往下切。DEFAULT 存空值 = 模型預設。
+    setProp('THINKING_LEVEL', p[2] === 'DEFAULT' ? '' : p[2]);
+    replyFlex(token, panelFlex(settings()));
+    return;
+  }
   if (p[1] === 'num') {
     const key = p[2];
     if (key !== 'AUTO_MIN_CHARS' && key !== 'MAX_REPLY_CHARS' && key !== 'MAX_OUTPUT_TOKENS' && key !== 'MAX_SEARCH_QUERY_CHARS' && key !== 'MAX_ANSWER_CHARS' && key !== 'MAX_SOURCES' && key !== 'REMEMBER_HOURS' && key !== 'REMEMBER_COUNT') return;
@@ -2746,7 +2756,7 @@ function handlePostback(ev) {
       : key === 'REMEMBER_COUNT' ? String(s.rememberCount) : String(s.maxSearchQueryChars);
     const hint = key === 'AUTO_MIN_CHARS' ? '例如：200'
       : key === 'MAX_REPLY_CHARS' ? 'LINE 上限 5000，例如：5000'
-      : key === 'MAX_OUTPUT_TOKENS' ? '例如：2000'
+      : key === 'MAX_OUTPUT_TOKENS' ? '例如：8192'
       : key === 'MAX_ANSWER_CHARS' ? '例如：600'
       : key === 'MAX_SOURCES' ? '1 到 10，例如：10'
       : key === 'REMEMBER_HOURS' ? '1 到 6，例如：6'
@@ -2922,6 +2932,7 @@ function panelFlex(s) {
       flexRow('選擇群組', groupCount ? groupCount + ' 個群組' : '還沒有群組記錄', flexBtn('選擇群組', 'panel:groups'), s.dark),
       flexRow('回覆長度上限', s.maxReplyChars + ' 字', flexBtn('更改', 'panel:num:MAX_REPLY_CHARS'), s.dark),
       flexRow('回答長度上限', s.maxOutputTokens + ' tokens', flexBtn('更改', 'panel:num:MAX_OUTPUT_TOKENS'), s.dark),
+      flexRow('思考深度', s.thinkingLevel === 'LOW' ? '低' : s.thinkingLevel === 'MEDIUM' ? '中' : s.thinkingLevel === 'HIGH' ? '高' : '預設', flexBtn('切換', 'panel:think:' + (s.thinkingLevel === '' ? 'LOW' : s.thinkingLevel === 'LOW' ? 'MEDIUM' : s.thinkingLevel === 'MEDIUM' ? 'HIGH' : 'DEFAULT')), s.dark, { isOff: false }),
       flexRow('搜尋問題上限', s.maxSearchQueryChars + ' 字', flexBtn('更改', 'panel:num:MAX_SEARCH_QUERY_CHARS'), s.dark),
       flexRow('回答字數上限', s.maxAnswerChars + ' 字', flexBtn('更改', 'panel:num:MAX_ANSWER_CHARS'), s.dark),
       flexRow('資料來源數量', s.maxSources + ' 則', flexBtn('更改', 'panel:num:MAX_SOURCES'), s.dark),
@@ -4199,6 +4210,9 @@ function tryOnce(model, key, question, media, useTools, s, raw) {
     generationConfig: { maxOutputTokens: raw ? 2048 : s.maxOutputTokens } // 輔助呼叫只需要 1000 字內，固定 2048：不被低設定截斷，也不被高設定拖慢
   };
   // 注意：temperature 在 Gemini 3.6 之後的模型會被忽略，Google 說未來會直接回 400，所以不送。
+  // 思考深度只套用查核回答（主要/備用模型都支援 LOW/MEDIUM/HIGH）；
+  // 輔助呼叫（讀圖/摘要）維持 Lite 預設 MINIMAL，快又省。空值不送 = 模型預設。
+  if (!raw && s.thinkingLevel) payload.generationConfig.thinkingConfig = { thinkingLevel: s.thinkingLevel };
   if (useTools) payload.tools = [{ googleSearch: {} }];
 
   let res;
@@ -4623,6 +4637,7 @@ function replyFlex(replyToken, flex, fallbackText) {
     '本月推播用量：' + (quota ? (quota.limit === null ? quota.used + ' 則（無上限）' : (quota.limit < 0 ? quota.used + ' 則' : quota.used + ' / ' + quota.limit + ' 則')) : '查不到'),
     '回覆上限：' + s.maxReplyChars + ' 字',
     '回答字數上限：' + s.maxAnswerChars + ' 字',
+    '思考深度：' + (s.thinkingLevel === 'LOW' ? '低' : s.thinkingLevel === 'MEDIUM' ? '中' : s.thinkingLevel === 'HIGH' ? '高' : '預設'),
     '資料來源數量：' + s.maxSources + ' 則',
     '資料來源清單：' + (s.showSources ? '開' : '關'),
     '記住訊息：' + s.rememberHours + ' 小時、' + s.rememberCount + ' 則',

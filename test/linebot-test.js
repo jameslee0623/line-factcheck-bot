@@ -405,11 +405,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.42', () => {
+t('14. doPost logs Bot version 1.3.43', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.42') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.43') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -967,13 +967,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.42') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.43') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.42') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.43') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -1264,7 +1264,7 @@ t('88. postback toggle flips EXA and re-shows panel', () => {
   eq(e.props.get('EXA'), '1', 'flipped back on');
 });
 
-t('89. long reply (3000 chars) is NOT cut; Gemini asked for 2000 output tokens', () => {
+t('89. long reply (3000 chars) is NOT cut; Gemini asked for 8192 output tokens', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.state.gemini = () => e.resp(200, e.geminiOk('答'.repeat(3000), []));
@@ -1273,7 +1273,7 @@ t('89. long reply (3000 chars) is NOT cut; Gemini asked for 2000 output tokens',
   eq(reply.length, 3019, 'full reply kept plus no-search note');
   assert(reply.indexOf('……') === -1, 'no cut marker');
   const p = JSON.parse(geminiCalls(e)[0].opts.payload);
-  eq(p.generationConfig.maxOutputTokens, 2000, 'output tokens raised');
+  eq(p.generationConfig.maxOutputTokens, 8192, 'output tokens raised');
 });
 
 t('90. reply over LINE max (6000 chars) is cut to 5000 incl. marker', () => {
@@ -4744,6 +4744,22 @@ t('372. round26: scrub IDN/fullwidth bare paths', () => {
   const e = fresh();
   const out = e.sb.scrubBodyUrls('見 假新聞.台灣/fake 與 evil．com/fake 與 evil.com./fake', {});
   assert(out.indexOf('/fake') === -1, 'paths scrubbed: ' + out);
+});
+
+
+t('373. thinking level: panel cycles, applies to verdict only, invalid = default', () => {
+  const e = fresh(); e.props.set('GEMINI_API_KEY','k'); e.props.set('LINE_CHANNEL_ACCESS_TOKEN','t'); e.props.set('OWNER_USER_ID','Uowner');
+  eq(e.sb.settings().thinkingLevel, '', 'default empty');
+  e.sb.handleEvent(postEv({ data: 'panel:think:HIGH' }));
+  eq(e.props.get('THINKING_LEVEL'), 'HIGH', 'panel sets HIGH');
+  e.sb.handleEvent(msgEv({ text: '查 這個說法是真的嗎' }));
+  const p = JSON.parse(geminiCalls(e)[0].opts.payload);
+  eq(p.generationConfig.thinkingConfig.thinkingLevel, 'HIGH', 'verdict carries HIGH');
+  e.props.set('THINKING_LEVEL','bogus');
+  eq(e.sb.settings().thinkingLevel, '', 'invalid falls back to default');
+  e.cache.delete('pb:Uowner:panel:think:DEFAULT');
+  e.sb.handleEvent(postEv({ data: 'panel:think:DEFAULT' }));
+  eq(e.props.get('THINKING_LEVEL'), '', 'DEFAULT clears');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
