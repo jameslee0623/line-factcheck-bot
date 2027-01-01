@@ -405,11 +405,11 @@ t('13. image download failure -> retry message', () => {
   assert(replyTexts(e)[0].indexOf('圖片下載失敗') !== -1, 'image fail msg');
 });
 
-t('14. doPost logs Bot version 1.3.43', () => {
+t('14. doPost logs Bot version 1.3.44', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't' });
   e.sb.doPost({ postData: { contents: JSON.stringify({ events: [groupEv({ text: '查 x' })] }) }, parameter: { token: 'tok' } });
-  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.43') !== -1), 'version log: ' + e.logs.join(' / '));
+  assert(e.logs.some(l => l.indexOf('Bot version: 1.3.44') !== -1), 'version log: ' + e.logs.join(' / '));
 });
 
 // ================= panel triggers =================
@@ -967,13 +967,13 @@ t('65. panel shows the version number (flex + text fallback)', () => {
   const e = fresh();
   setProps(e, { GEMINI_API_KEY: 'k', LINE_CHANNEL_ACCESS_TOKEN: 't', OWNER_USER_ID: 'Uowner' });
   const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
-  assert(dump.indexOf('版本 1.3.43') !== -1, 'version in panel');
+  assert(dump.indexOf('版本 1.3.44') !== -1, 'version in panel');
   assert(dump.indexOf('每月檢查：已排程') !== -1, 'monthly status in panel');
   e.state.replyCode = 400; // LINE 明確拒絕（token 過期是 400）
   e.sb.handleEvent(msgEv({ text: '設定' }));
   eq(e.replies.length, 2, 'flex attempt + text fallback');
   const fallback = e.replies[1].messages[0].text;
-  assert(fallback.indexOf('版本：1.3.43') !== -1, 'version in fallback');
+  assert(fallback.indexOf('版本：1.3.44') !== -1, 'version in fallback');
   assert(fallback.indexOf('每月檢查：已排程') !== -1, 'monthly status in fallback');
 });
 
@@ -4747,19 +4747,22 @@ t('372. round26: scrub IDN/fullwidth bare paths', () => {
 });
 
 
-t('373. thinking level: panel cycles, applies to verdict only, invalid = default', () => {
+t('373. thinking level: default MEDIUM, panel cycles low/mid/high, verdict only', () => {
   const e = fresh(); e.props.set('GEMINI_API_KEY','k'); e.props.set('LINE_CHANNEL_ACCESS_TOKEN','t'); e.props.set('OWNER_USER_ID','Uowner');
-  eq(e.sb.settings().thinkingLevel, '', 'default empty');
+  eq(e.sb.settings().thinkingLevel, 'MEDIUM', 'default is MEDIUM, shown as 中');
   e.sb.handleEvent(postEv({ data: 'panel:think:HIGH' }));
   eq(e.props.get('THINKING_LEVEL'), 'HIGH', 'panel sets HIGH');
   e.sb.handleEvent(msgEv({ text: '查 這個說法是真的嗎' }));
   const p = JSON.parse(geminiCalls(e)[0].opts.payload);
   eq(p.generationConfig.thinkingConfig.thinkingLevel, 'HIGH', 'verdict carries HIGH');
   e.props.set('THINKING_LEVEL','bogus');
-  eq(e.sb.settings().thinkingLevel, '', 'invalid falls back to default');
-  e.cache.delete('pb:Uowner:panel:think:DEFAULT');
-  e.sb.handleEvent(postEv({ data: 'panel:think:DEFAULT' }));
-  eq(e.props.get('THINKING_LEVEL'), '', 'DEFAULT clears');
+  eq(e.sb.settings().thinkingLevel, 'MEDIUM', 'invalid falls back to MEDIUM');
+  e.cache.delete('pb:Uowner:panel:think:LOW');
+  e.sb.handleEvent(postEv({ data: 'panel:think:LOW' }));
+  eq(e.props.get('THINKING_LEVEL'), 'LOW', 'panel sets LOW');
+  const dump = JSON.stringify(e.sb.panelFlex(e.sb.settings()));
+  assert(dump.indexOf('思考深度') !== -1 && dump.indexOf('panel:think:MEDIUM') !== -1, 'LOW cycles to MEDIUM, no 預設');
+  assert(dump.indexOf('預設') === -1, 'no 預設 label anywhere on panel');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
